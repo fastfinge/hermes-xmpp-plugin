@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] — Catalog metadata
+
+### Changed
+
+- `plugin.yaml` declares `requires_hermes: ">=0.22.5"`, the Hermes version the test
+  suite is pinned to, so older hosts skip the plugin instead of loading a half-supported one.
+  No runtime change.
+
 ## [0.6.0] — Call sessions and a time-limit notice
 
 ### Added
