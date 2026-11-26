@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.2] — Bounded OMEMO dependencies
+
+### Changed
+
+- The optional OMEMO dependencies are bounded to the major line they are tested on
+  (`slixmpp-omemo>=2.2,<3`, `omemo>=2,<3`) instead of floating on any release.
+  No runtime change.
+
 ## [0.6.1] — Catalog metadata
 
 ### Changed

@@ -7,5 +7,5 @@ httpx==0.28.1  # Real HTTP streaming and pinned Hermes transport tests.
 # Optional runtime deps, required for the full test suite:
 # - slixmpp-omemo/omemo enable the OMEMO code paths (connect-resilience
 #   readiness tests register xep_0384; without these, those tests fail).
-slixmpp-omemo
-omemo
+slixmpp-omemo>=2.2,<3
+omemo>=2,<3
