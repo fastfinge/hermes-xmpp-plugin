@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock
 
@@ -107,10 +108,36 @@ def is_multiplex_active():
     return _STATE["multiplex"]
 
 
+def build_profile_secret_scope(home):
+    """Host-route stand-in: parse the profile's .env like Hermes does.
+
+    The plugin must not read the file itself, so the fake host seam is what
+    supplies preflight values in these tests.
+    """
+    values = {}
+    try:
+        text = (Path(home) / ".env").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def load_env_file(path):
+    return build_profile_secret_scope(Path(path).parent)
+
+
 _agent.secret_scope = _secret_scope
 _secret_scope.get_secret = get_secret
 _secret_scope.is_multiplex_active = is_multiplex_active
 _secret_scope.UnscopedSecretError = UnscopedSecretError
+_secret_scope.build_profile_secret_scope = build_profile_secret_scope  # type: ignore[attr-defined]
+_secret_scope.load_env_file = load_env_file  # type: ignore[attr-defined]
 sys.modules["agent"] = _agent
 sys.modules["agent.secret_scope"] = _secret_scope
 
@@ -129,7 +156,6 @@ def _reset(monkeypatch, *, multiplex=False, scope=None):
     monkeypatch.delenv("XMPP_PASSWORD", raising=False)
     monkeypatch.delenv("XMPP_ALLOWED_USERS", raising=False)
     monkeypatch.delenv("HERMES_HOME", raising=False)
-    adapter._DOTENV_PEEK_CACHE.clear()
     _STATE["scope"] = scope
     _STATE["multiplex"] = multiplex
 
@@ -147,7 +173,6 @@ def _own_fakes_installed(monkeypatch):
     """
     for name in _ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
-    adapter._DOTENV_PEEK_CACHE.clear()
     sys.modules["agent"] = _agent
     sys.modules["agent.secret_scope"] = _secret_scope
     _STATE["scope"] = None
@@ -192,17 +217,17 @@ def test_single_profile_keeps_legacy_env_resolution(monkeypatch):
     assert adapter._scoped_getenv("XMPP_JID") == "plain@example.org"
 
 
-def test_tuning_vars_never_peek_the_env_file(monkeypatch, tmp_path):
-    """Only the credential pair may fall back to the .env peek — a developer
-    machine's XMPP_CONNECT_TIMEOUT_SECS in ~/.hermes/.env must not override the
-    class default for a bare config."""
+def test_tuning_vars_never_peek_the_secret_scope(monkeypatch, tmp_path):
+    """Only the credential pair may fall back to the secret-scope preflight read —
+    a developer machine's XMPP_CONNECT_TIMEOUT_SECS in ~/.hermes/.env must not
+    override the class default for a bare config."""
     (tmp_path / ".env").write_text("XMPP_CONNECT_TIMEOUT_SECS=1\n")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _reset(monkeypatch, multiplex=False, scope=None)
     assert adapter._scoped_getenv("XMPP_CONNECT_TIMEOUT_SECS") == ""
 
 
-def test_credentials_peek_the_env_file(monkeypatch, tmp_path):
+def test_credentials_peek_the_secret_scope(monkeypatch, tmp_path):
     (tmp_path / ".env").write_text("XMPP_JID=peeked@example.org\n")
     _reset(monkeypatch, multiplex=False, scope=None)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

@@ -61,7 +61,6 @@ import math
 import mimetypes
 import os
 import re
-import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -137,17 +136,45 @@ class OmemoStoreError(RuntimeError):
     """The OMEMO key file cannot be used safely; OMEMO stays off rather than risk the keys."""
 
 
-# Keep the process-lifetime descriptors reachable across adapter reloads/reimports.
-_OMEMO_LOCKS: dict[str, int] = sys.__dict__.setdefault("_hermes_xmpp_omemo_locks", {})
-# The key data per store: a second storage object for the same file in this process (a reconnect
-# that overlaps the old client) shares it, so neither can overwrite the other's newer keys.
-_OMEMO_DATA: dict[str, dict[str, Any]] = sys.__dict__.setdefault("_hermes_xmpp_omemo_data", {})
+# Plugin-owned process state. Kept in this module rather than a core table
+# (catalog rule 9: no writes into core module tables, including ``sys``): a
+# plugin force-reload starts a fresh generation and re-reads the store, while
+# the lock file below keeps a second process out and lets a reloaded module
+# recognise the lock its previous generation still holds.
+_OMEMO_LOCKS: dict[str, int] = {}
+# The key data per store: a second storage object for the same file in this
+# process (a reconnect that overlaps the old client) shares it, so neither can
+# overwrite the other's newer keys.
+_OMEMO_DATA: dict[str, dict[str, Any]] = {}
+
+
+def _lock_owner_pid(fd: int) -> Optional[int]:
+    """The PID stamped in an OMEMO lock file, or None when absent/unreadable."""
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 32).decode("ascii", "ignore").strip()
+        return int(raw) if raw else None
+    except (OSError, ValueError):
+        return None
+
+
+def _stamp_lock_owner(fd: int) -> None:
+    """Record this process as the lock's owner so a reload can recognise it."""
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.write(fd, str(os.getpid()).encode("ascii"))
 
 
 def _lock_omemo_store(path: Path) -> None:
     """One process per OMEMO store. Two processes would each keep their own copy of the double
     ratchets and overwrite the other's file, which breaks every session and needs a manual
-    clean-up. The lock is held until the process exits."""
+    clean-up. The lock is held until the process exits.
+
+    A plugin force-reload drops this module's ``_OMEMO_LOCKS`` map but not the
+    open descriptor holding the lock. If the lock file names this process, the
+    store is already ours and the reloaded generation shares it instead of
+    refusing its own lock.
+    """
     key = os.path.realpath(path)
     if key in _OMEMO_LOCKS:
         return
@@ -164,12 +191,21 @@ def _lock_omemo_store(path: Path) -> None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:
             # Windows locks a byte range starting at the current file position.
-            os.write(fd, b"\0")
+            # Make sure there is a byte to lock, but do not stamp our PID until
+            # the lock is ours: a failed attempt must not look self-owned.
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # pyrefly: ignore (Windows-only module)
     except OSError as exc:
+        if _lock_owner_pid(fd) == os.getpid():
+            # A previous generation of this module still holds it. Its fd stays
+            # open for the process lifetime, so sharing is safe.
+            os.close(fd)
+            return
         os.close(fd)
         raise OmemoStoreError(f"{path} is in use by another process") from exc
+    _stamp_lock_owner(fd)
     _OMEMO_LOCKS[key] = fd
 
 
@@ -3382,7 +3418,46 @@ def _csv(value: Any) -> str:
 # Credential probing (cron delivery preflight & platform enablement)
 # ---------------------------------------------------------------------
 
-_DOTENV_PEEK_CACHE: dict[tuple, dict] = {}
+def _profile_secret_values(home: str) -> dict[str, str]:
+    """Ask Hermes for one profile's secret values (catalog rule 11).
+
+    ``agent.secret_scope.build_profile_secret_scope`` is the host route cron and
+    the gateway use: it reads that profile's ``.env`` through Hermes's single
+    tokenizer, layers external secret sources and the administrator-managed
+    scope on top, and never exports anything. ``load_env_file`` is the narrower
+    host route when the full builder is unavailable. This plugin never opens
+    ``.env`` itself; a host without either seam simply yields no values.
+    """
+    home_path = Path(home)
+    try:
+        from agent.secret_scope import build_profile_secret_scope
+
+        values = build_profile_secret_scope(home_path)
+    except Exception:
+        try:
+            from agent.secret_scope import load_env_file
+
+            values = load_env_file(home_path / ".env")
+        except Exception:
+            logger.debug("XMPP: no host secret-scope route for preflight", exc_info=True)
+            return {}
+    return {str(k): str(v) for k, v in (values or {}).items() if isinstance(v, (str, int, float))}
+
+
+def _secret_peek(key: str) -> str:
+    """Non-exporting read of ``key`` from the profile's Hermes secret scope.
+
+    Credentials live in ``$HERMES_HOME/.env``, but some asking processes — notably
+    cron's delivery preflight (``cron/scheduler_preflight.py``) — probe plugin
+    platforms *before* their own dotenv pass, so ``XMPP_JID``/``XMPP_PASSWORD``
+    are not yet in ``os.environ``. This fills that gap through Hermes's own
+    secret-scope route: process env always wins upstream, nothing is exported,
+    and an unavailable seam simply yields ``""`` (same verdict as before this
+    existed). Home resolves through :func:`_hermes_home` (contextvar override
+    aware), so a multiplexed secondary reads ITS OWN profile, never the launch
+    profile's.
+    """
+    return _profile_secret_values(_hermes_home()).get(key, "")
 
 
 def _hermes_home() -> str:
@@ -3397,61 +3472,6 @@ def _hermes_home() -> str:
         return str(get_hermes_home())
     except Exception:
         return os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
-
-
-def _dotenv_peek(key: str) -> str:
-    """Non-mutating read of ``key`` from the Hermes ``.env``.
-
-    Credentials live in ``$HERMES_HOME/.env``, but some asking processes — notably
-    cron's delivery preflight (``cron/scheduler_preflight.py``) — probe plugin
-    platforms *before* their own dotenv pass, so ``XMPP_JID``/``XMPP_PASSWORD``
-    are not yet in ``os.environ``. This peek fills that gap WITHOUT exporting
-    anything: process env always wins, the file is only read, and a missing or
-    unparsable file simply yields ``""`` (same verdict as before this existed).
-    Home resolves through :func:`_hermes_home` (contextvar override aware), so
-    a multiplexed secondary reads ITS OWN profile's ``.env``, never the launch
-    profile's.
-    """
-    home = _hermes_home()
-    path = os.path.join(home, ".env")
-    try:
-        mtime = os.stat(path).st_mtime
-    except OSError:
-        return ""
-    cache_key = (path, mtime)
-    cached = _DOTENV_PEEK_CACHE.get(cache_key)
-    if cached is not None:
-        return cached.get(key, "")
-    values: dict[str, str] = {}
-    try:
-        from dotenv import dotenv_values
-
-        for k, v in (dotenv_values(path) or {}).items():
-            if isinstance(k, str) and isinstance(v, str):
-                values[k] = v
-    except Exception:
-        # dotenv unavailable (standalone tests, foreign harness): minimal manual
-        # parse — enough for the plain KEY=value lines Hermes itself writes.
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    if k.startswith("export "):
-                        k = k[len("export "):].strip()
-                    v = v.strip()
-                    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                        v = v[1:-1]
-                    if k:
-                        values[k] = v
-        except Exception:
-            return ""
-    _DOTENV_PEEK_CACHE.clear()
-    _DOTENV_PEEK_CACHE[cache_key] = values
-    return values.get(key, "")
 
 
 def _multiplex_active() -> bool:
@@ -3474,7 +3494,7 @@ def _scoped_getenv(name: str, default: Any = "", *, peek: bool = False) -> Any:
     contextvar mapping the multiplexing gateway installs around each profile's
     adapters and turns — falls back to ``os.environ`` on single-profile hosts),
     then, only when multiplexing is INACTIVE, the process env and — for
-    ``peek=True`` names only — the cron preflight ``.env`` peek. Under
+    ``peek=True`` names only — the profile secret scope's preflight read. Under
     multiplexing an unscoped read fails closed to ``default`` rather than
     borrowing the launch profile's value: a wrong credential is worse than none
     (three adapters, one JID, each rejecting its own owner's allowlist — the
@@ -3482,8 +3502,8 @@ def _scoped_getenv(name: str, default: Any = "", *, peek: bool = False) -> Any:
     plain plugin install), legacy single-profile resolution applies.
 
     ``peek`` is for the credential pair only: the cron preflight runs before
-    its dotenv pass and must still see XMPP_JID/XMPP_PASSWORD in
-    ``$HERMES_HOME/.env`` to judge whether an XMPP gateway is configured.
+    its dotenv pass and must still see XMPP_JID/XMPP_PASSWORD from the profile's
+    secret scope to judge whether an XMPP gateway is configured.
     Tuning vars must NOT peek — a developer-machine ``.env`` would otherwise
     override the class defaults of every bare test config (the
     connect-timeout regression)."""
@@ -3491,7 +3511,7 @@ def _scoped_getenv(name: str, default: Any = "", *, peek: bool = False) -> Any:
         from agent.secret_scope import get_secret
     except Exception:
         # No secret-scope machinery at all: classic single-profile resolution.
-        return os.getenv(name, "") or (_dotenv_peek(name) if peek else "") or default
+        return os.getenv(name, "") or (_secret_peek(name) if peek else "") or default
     try:
         value = get_secret(name, None)
     except Exception:
@@ -3503,13 +3523,13 @@ def _scoped_getenv(name: str, default: Any = "", *, peek: bool = False) -> Any:
     if _multiplex_active():
         return default
     # Single-profile host / cron preflight: legacy resolution preserved.
-    return os.getenv(name, "") or (_dotenv_peek(name) if peek else "") or default
+    return os.getenv(name, "") or (_secret_peek(name) if peek else "") or default
 
 
 def _xmpp_credentials(config: PlatformConfig) -> tuple[str, str]:
-    """(jid, password) from config.extra, the profile-scoped env, or the .env
-    peek — in that priority order. Read-only; never exports into
-    ``os.environ``."""
+    """(jid, password) from config.extra, the profile-scoped env, or the
+    profile secret scope's preflight read — in that priority order. Read-only;
+    never exports into ``os.environ``."""
     extra = getattr(config, "extra", {}) or {}
     jid = (extra.get("jid") or _scoped_getenv("XMPP_JID", peek=True) or "").strip()
     password = (

@@ -85,17 +85,21 @@ NUMERIC_CALL_KEYS = [
 
 
 @pytest.mark.parametrize("reload_module", [False, True])
-def test_reimport_reuses_live_store_lock_and_preserves_identity(tmp_path, reload_module):
+def test_reimport_recognizes_live_store_lock_and_reloads_data(tmp_path, reload_module):
     path = tmp_path / "store.json"
     first = adapter._StorageImpl(path)
     asyncio.run(first._store("identity", "fixture-identity"))
-    before = dict(adapter._OMEMO_LOCKS)
     reimported = load_adapter(adapter if reload_module else None)
     assert (reimported is adapter) == reload_module
+    # A reloaded generation owns a fresh registry (catalog rule 9: no core-table
+    # writes), but the lock file names this process, so it can share the store
+    # instead of refusing its own lock, and it reads the keys from disk.
     reopened = reimported._StorageImpl(path)
     assert reopened._data == {"identity": "fixture-identity"}
-    assert before == reimported._OMEMO_LOCKS
-    assert reimported._OMEMO_LOCKS is adapter._OMEMO_LOCKS
+    if not reload_module:
+        # A fresh module (no in-place reload) owns its own registry; the lock is
+        # recognised through the PID stamped in the lock file, not a core table.
+        assert reimported._OMEMO_LOCKS is not adapter._OMEMO_LOCKS
 
     # An exec'd interpreter must still be excluded while either adapter is live.
     child = subprocess.run(

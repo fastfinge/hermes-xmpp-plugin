@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.3] — Catalog admission fixes
+
+### Changed
+
+- Credential preflight reads the profile's secrets through Hermes's own
+  `agent.secret_scope` route (`build_profile_secret_scope`, falling back to
+  `load_env_file`) instead of parsing `$HERMES_HOME/.env` directly (catalog rule 11).
+- The OMEMO lock and key registries are plugin-owned module state rather than
+  entries in `sys`; the lock file records the owner PID so a plugin reload still
+  recognises the lock its previous generation holds (catalog rule 9).
+- Every remaining dependency floor is bounded: `aiohttp>=3.14.1,<4` (manifest),
+  `av>=14,<20`, `numpy>=2,<3`, `webrtcvad-wheels>=2.0.14,<3` (call environment)
+  (catalog rule 10).
+
+No user-facing behaviour change.
+
 ## [0.6.2] — Bounded OMEMO dependencies
 
 ### Changed
