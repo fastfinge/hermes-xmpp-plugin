@@ -264,6 +264,7 @@ def test_call_settings_defaults_overrides_and_garbage():
                         ("~/beep.wav", os.path.expanduser("~/beep.wav"))]:
         check(f"ack_tone={value!r}", setting("ack_tone", value), want)
         check(f"warn_tone={value!r}", setting("warn_tone", value), want)
+        check(f"ready_tone={value!r}", setting("ready_tone", value), want)
     for value, want in [(False, None), ("off", None), ("false", None), (True, 600), (None, 600), (45, 45)]:
         check(f"max_seconds={value!r}", setting("max_seconds", value), want)
     for key in NUMERIC_CALL_KEYS:  # garbage falls back even with calls off

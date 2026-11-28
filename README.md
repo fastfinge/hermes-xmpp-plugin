@@ -472,6 +472,7 @@ and `silence_ms` must be positive; `filler_after` cannot be negative. Times are 
 | `vad_level` | int 0-3, `2` | Noise rejection (WebRTC VAD). Higher ignores more background noise but may miss soft speech. Out-of-range values are clamped. Steady hum, fans and hiss are ignored at every level. |
 | `ack_tone` | bool or file, `true` | The short beep when your turn is captured. `false` or `""` turns it off. A path plays that sound instead (see [Custom sounds](#custom-sounds)). |
 | `warn_tone` | bool or file, `true` | The two falling beeps before a planned hang-up. `false` or `""` turns them off (the `hangup_grace` wait still happens, in silence). A path plays that sound instead. |
+| `ready_tone` | bool or file, `true` | The two rising beeps that end an opening: they tell you the agent has finished speaking and it is your turn. Played only when the call goes on after the opening (not with `hang_up_after`). `false` or `""` turns them off. A path plays that sound instead. |
 | `idle_timeout` | float, `60` | Seconds of silence before the call is hung up. The silence is counted from the end of the last speech: a briefing, opening or reply that plays for longer than this does not count against you, so after a long opening you still get the full time to answer. Before hanging up the agent plays the two falling beeps and waits `hangup_grace` seconds for you to speak; only then does it say goodbye. `0` turns it off. |
 | `hangup_grace` | float, `5` | Seconds you get to speak, after two falling beeps, before a planned hang-up (a goodbye, or `hang_up_after`). Speaking cancels it. `0` hangs up at once. Negative is treated as `0`. |
 | `barge_in` | `queue` \| `stop`, `queue` | `queue`: talking while the agent speaks cuts nothing off; what you say becomes the next turn (or is steered into the running turn, see below). `stop`: your voice cuts the agent off. Any other value means `queue`. |
@@ -501,12 +502,13 @@ Jingle initiation without a preceding proposal is supported (Dino uses this path
 
 #### How a call behaves
 
-**Beeps.** Three short sounds tell you what the agent heard, without a word:
+**Beeps.** Four short sounds tell you what the agent heard or is doing, without a word:
 
 | Sound | Meaning |
 |---|---|
 | One short beep (`ack_tone`) | It heard you finish speaking and is sending your turn to the agent. Any noise the voice detector takes for speech also gets one, even if the transcript turns out empty. |
 | Two falling beeps (`warn_tone`) | The agent is about to hang up (after a goodbye or with `hang_up_after`). Speak within `hangup_grace` seconds to keep the call open. Only recognised words count: room noise that the voice detector takes for speech does not cancel the hang-up (with `barge_in: queue`). |
+| Two rising beeps (`ready_tone`) | An opening the agent started the call with is finished and the call goes on: your turn. |
 | "One moment." (spoken) | The agent is still working after `filler_after` seconds. |
 
 Short transcripts that are only a stock phrase such as "Thank you." or "Thanks for watching" are treated
@@ -546,7 +548,7 @@ cached; other speech is synthesized per call. If synthesis fails, a greeting is 
 
 ### Custom sounds
 
-`ack_tone` and `warn_tone` take a path to any audio file PyAV can read (WAV, OGG, MP3, ...). `~`
+`ack_tone`, `warn_tone` and `ready_tone` take a path to any audio file PyAV can read (WAV, OGG, MP3, ...). `~`
 and absolute paths work; a relative path is looked up in the Hermes home. It is resampled to 48 kHz
 mono and cut at 5 seconds. A file that cannot be read logs `cannot read the sound ...` and the built-in
 beep is used instead. No sounds ship with the plugin, so make or download your own, for example a
@@ -560,6 +562,7 @@ xmpp:
   calls:
     ack_tone: ~/.hermes/sounds/chime.wav   # your file instead of the built-in beep
     warn_tone: false                       # no falling beeps (the hangup_grace wait stays, silent)
+    ready_tone: false                      # no rising beeps at the end of an opening
 ```
 
 **Hanging up does not cancel what you asked.** If you hang up in the middle of a request, or the

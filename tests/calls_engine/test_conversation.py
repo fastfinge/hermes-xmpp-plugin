@@ -11,7 +11,7 @@ import pytest
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
 
 from .helpers import energy_endpointer
-from calls.audio import OUT_FRAME, OUT_RATE, ack_tone, warn_tone
+from calls.audio import OUT_FRAME, OUT_RATE, ack_tone, ready_tone, warn_tone
 from calls.conversation import FILLERS, Conversation, Turn
 
 
@@ -496,6 +496,27 @@ async def test_queue_mode_steers_a_turn_that_is_still_thinking() -> None:
     assert convo._queued == []
     release.set()
     convo.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_an_opening_plays_the_ready_tone_after_the_speech() -> None:
+    async def respond(text: str) -> str:
+        return "x"
+
+    async def hangup() -> None:
+        pass
+
+    convo = Conversation(FakeSpeech(), respond, hangup, ready_clip=ready_tone())
+    convo.playback.play(np.zeros(1600, np.int16))  # the opening is still playing
+    cue = asyncio.create_task(convo.cue())
+    await asyncio.sleep(0.05)
+    assert not cue.done()  # the beeps wait for the speech to finish
+    convo.playback.flush()
+    await cue
+    assert len(convo.playback._buf) == len(ready_tone())
+    off = Conversation(FakeSpeech(), respond, hangup)
+    await off.cue()
+    assert not off.playback.busy  # no ready_tone, no sound
 
 
 @pytest.mark.asyncio

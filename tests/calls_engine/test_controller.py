@@ -15,6 +15,7 @@ from slixmpp.exceptions import IqError
 
 from .helpers import make_offer
 from calls import controller
+from calls.audio import ready_tone
 from calls.controller import JMI, CallConfig, CallController
 from calls.jingle import wire
 from calls.jingle.model import Jingle
@@ -297,6 +298,8 @@ async def _limited_call(
     sid = next(iter(ctl.calls))
     ctl.config = CallConfig(**config)
     ctl.calls[sid].convo.playback.flush()
+    await asyncio.sleep(0.1)  # the opening ends and its "your turn" beeps are queued
+    ctl.calls[sid].convo.playback.flush()
     return ctl, sid, spoken, phone
 
 
@@ -454,6 +457,22 @@ async def test_uninterruptible_opening_is_protected_while_it_plays() -> None:
     ctl.calls[sid].convo.playback.flush()
     await asyncio.sleep(0.2)
     assert not ctl.calls[sid].convo._protected
+    await ctl.close()
+    await phone.close()
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_an_opening_that_leaves_the_call_open_beeps_twice_rising() -> None:
+    ctl, _, _, phone, _ = await _run_outgoing(uninterruptible=True)
+    sid = next(iter(ctl.calls))
+    convo = ctl.calls[sid].convo
+    await asyncio.sleep(0.2)
+    assert convo.playback.busy  # still speaking: no beeps yet
+    convo.playback.flush()  # the opening has been played
+    await asyncio.sleep(0.2)
+    buf = convo.playback._buf  # the phone may already have drained a few frames of it
+    assert 0 < len(buf) <= len(ready_tone())
+    assert np.array_equal(buf, ready_tone()[-len(buf) :])  # "your turn"
     await ctl.close()
     await phone.close()
 

@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 from slixmpp.exceptions import IqError, XMPPError
 
 from . import turn
-from .audio import Endpointer, ack_tone, load_tone, warn_tone, webrtc_vad
+from .audio import Endpointer, ack_tone, load_tone, ready_tone, warn_tone, webrtc_vad
 from .conversation import FILLERS, Conversation, Speech, choose
 from .jingle import wire
 from .jingle.model import JINGLE, RTP, Candidate, Jingle, JingleError
@@ -103,6 +103,7 @@ class CallConfig:
     )
     ack_tone: bool | str = True  # beep when an utterance is captured: False, or a sound file
     warn_tone: bool | str = True  # two falling beeps before a planned hang-up: False, or a file
+    ready_tone: bool | str = True  # two rising beeps when an opening ends: False, or a file
     hangup_grace: float = 5.0  # warning beeps, then this long to speak before a planned hang-up
     busy_wait: float = 90.0  # outgoing calls wait this long for the current call to end
     idle_timeout: float = 60.0  # nobody has spoken for this long: say goodbye and hang up (0: off)
@@ -510,6 +511,7 @@ class CallController:
             ),
             ack_clip=load_tone(config.ack_tone, ack_tone),
             warn_clip=load_tone(config.warn_tone, warn_tone),
+            ready_clip=load_tone(config.ready_tone, ready_tone),
             fallback_text=lambda text: self.host.post_text(bare, text),
             barge_in=config.barge_in,
             hangup_grace=config.hangup_grace,
@@ -763,6 +765,8 @@ class CallController:
             await convo.playback.wait_idle()
             if not await convo.grace(self.config.hangup_grace):
                 await self.end(sid, "success", notify=True)
+        else:
+            await convo.cue()
 
     async def _greet(self, call: Call) -> None:
         await call.media.connected.wait()

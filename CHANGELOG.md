@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [0.6.4] — Idle timer counts from the end of speech
 
+### Added
+
+- `calls.ready_tone` (default on): two rising beeps when the opening of an outgoing call is
+  finished and the call goes on, so a caller who has listened to a long briefing knows it is
+  their turn. `false` turns it off; a path plays your own sound.
+
 ### Fixed
 
 - A call whose agent speech lasted longer than `idle_timeout` (default 60 s) was hung up almost
