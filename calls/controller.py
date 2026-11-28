@@ -792,6 +792,11 @@ class CallController:
                     logging.info("calls: %s never connected, ending", sid[:8])
                     break
                 if self.config.idle_timeout and call.convo.idle_for() > self.config.idle_timeout:
+                    logging.info("calls: %s idle, warning before hanging up", sid[:8])
+                    # Two falling beeps and a moment to speak, as for a planned hang-up: a caller
+                    # who is thinking is warned instead of being cut off mid-thought.
+                    if await call.convo.grace(self.config.hangup_grace):
+                        continue  # they spoke: the idle clock restarted with their speech
                     logging.info("calls: %s idle, hanging up", sid[:8])
                     await call.convo.say(IDLE_GOODBYE)
                     await call.convo.playback.wait_idle()

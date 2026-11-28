@@ -4,6 +4,7 @@ import pytest
 import asyncio
 import itertools
 import re
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -310,13 +311,64 @@ async def _wait_until_gone(ctl: CallController, sid: str) -> None:
 async def test_an_idle_call_says_goodbye_and_ends_even_without_a_time_limit(
     monkeypatch: Any,
 ) -> None:
-    ctl, sid, spoken, phone = await _limited_call(monkeypatch, idle_timeout=0.2, max_seconds=None)
+    ctl, sid, spoken, phone = await _limited_call(
+        monkeypatch, idle_timeout=0.2, hangup_grace=0.2, max_seconds=None
+    )
     ctl.calls[sid].convo.last_active -= 5
     task = asyncio.create_task(ctl._limit(sid))
     await _wait_until_gone(ctl, sid)
     task.cancel()
     assert sid not in ctl.calls
     assert any("hanging up" in s for s in spoken)
+    await phone.close()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_hang_up_warns_first_and_a_caller_who_speaks_keeps_the_call(
+    monkeypatch: Any,
+) -> None:
+    ctl, sid, spoken, phone = await _limited_call(
+        monkeypatch, idle_timeout=0.2, hangup_grace=0.6, max_seconds=None
+    )
+    convo = ctl.calls[sid].convo
+    convo.last_active -= 5
+    graces: list[tuple[float, float]] = []
+    real_grace = convo.grace
+    loop = asyncio.get_running_loop()
+
+    async def grace(seconds: float) -> bool:
+        graces.append((seconds, loop.time()))
+        convo.touch()  # the caller speaks while the warning is active
+        return True
+
+    monkeypatch.setattr(convo, "grace", grace)
+    task = asyncio.create_task(ctl._limit(sid))
+    await asyncio.sleep(0.4)  # many ticks
+    assert {seconds for seconds, _ in graces} == {0.6}  # the configured warning window
+    # their speech restarted the idle clock: the next warning needs a full idle_timeout of silence
+    assert all(b - a >= 0.18 for (_, a), (_, b) in pairwise(graces))
+    assert sid in ctl.calls
+    assert not any("hanging up" in s for s in spoken)  # no goodbye while the caller is there
+    monkeypatch.setattr(convo, "grace", real_grace)
+    task.cancel()
+    await ctl.close()
+    await phone.close()
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_about_hanging_up_before_the_warning_window_has_passed(
+    monkeypatch: Any,
+) -> None:
+    ctl, sid, spoken, phone = await _limited_call(
+        monkeypatch, idle_timeout=0.2, hangup_grace=1.5, max_seconds=None
+    )
+    ctl.calls[sid].convo.last_active -= 5
+    task = asyncio.create_task(ctl._limit(sid))
+    await asyncio.sleep(0.5)  # inside the grace window
+    assert sid in ctl.calls
+    assert not any("hanging up" in s for s in spoken)
+    task.cancel()
+    await ctl.close()
     await phone.close()
 
 

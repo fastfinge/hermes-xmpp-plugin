@@ -660,7 +660,45 @@ async def test_idle_for_counts_silence_but_not_work_or_playback() -> None:
     convo._task = asyncio.create_task(asyncio.sleep(0.2))
     assert convo.idle_for() == 0.0  # the agent is working
     await convo._task
+    assert convo.idle_for() < 1  # silence is counted from when the work ended, not from before it
+    convo.last_active -= 100
     assert convo.idle_for() > 99
+
+
+@pytest.mark.asyncio
+async def test_silence_after_a_long_opening_is_counted_from_its_end() -> None:
+    """A briefing that plays for 2.5 minutes must not leave the call 'idle' the moment it ends
+    (seen live: opening 03:48:59 to 03:51:30, idle hang-up at 03:51:39)."""
+
+    async def respond(text: str) -> str:
+        return "x"
+
+    async def hangup() -> None:
+        pass
+
+    convo = Conversation(FakeSpeech(), respond, hangup)
+    say = asyncio.create_task(convo.say("A long briefing.", protected=True))
+    await asyncio.sleep(0.05)
+    convo.last_active -= 150  # the opening has been playing for 150 s
+    convo.playback.flush()  # it ends
+    await say
+    assert convo.idle_for() < 1
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_plays_longer_than_the_idle_timeout_does_not_start_idle() -> None:
+    async def respond(text: str) -> str:
+        return "x"
+
+    async def hangup() -> None:
+        pass
+
+    convo = Conversation(FakeSpeech(), respond, hangup)
+    convo.playback.play(np.zeros(160, np.int16))
+    convo.last_active -= 150  # the reply started 150 s ago and is still playing
+    assert convo.idle_for() == 0.0
+    convo.playback.flush()
+    assert convo.idle_for() < 1
 
 
 @pytest.mark.asyncio

@@ -271,6 +271,7 @@ class Conversation:
             if protected:
                 await self.playback.wait_idle()
         finally:
+            self.touch()  # silence is counted from the end of speech, not from its start
             if protected:
                 self._protected = False
                 self._endpointer.reset()  # whatever they said meanwhile was not for us
@@ -320,9 +321,15 @@ class Conversation:
         self.last_active = time.monotonic()
 
     def idle_for(self) -> float:
-        """Seconds since anybody spoke; a reply that is still playing counts as activity."""
+        """Seconds of silence. A reply that is playing, or work in progress, is activity, and the
+        silence is counted from when it ends: a briefing or answer that lasts longer than the
+        idle timeout must not end the call the moment it finishes. Polled every tick, so the
+        start of the silence is off by at most one tick."""
         working = self._task is not None and not self._task.done()
-        return 0.0 if working or self.playback.busy else time.monotonic() - self.last_active
+        if working or self.playback.busy:
+            self.touch()
+            return 0.0
+        return time.monotonic() - self.last_active
 
     def _say_in_log(self, who: str, text: str) -> None:
         if self.log_text:

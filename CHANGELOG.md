@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.4] — Idle timer counts from the end of speech
+
+### Fixed
+
+- A call whose agent speech lasted longer than `idle_timeout` (default 60 s) was hung up almost
+  at once when the speech ended: the idle clock started when the speech began. Seen with an
+  outgoing call that read a briefing for 2.5 minutes and ended with a question; the caller got no
+  chance to answer. The idle clock now restarts when speech or work ends, for openings and for
+  long replies alike.
+- The idle hang-up now plays the two falling beeps and waits `hangup_grace` seconds for the
+  caller to speak, like a planned hang-up, before saying goodbye. It used to say goodbye straight
+  away.
+
 ## [0.6.3] — Catalog admission fixes
 
 ### Changed
