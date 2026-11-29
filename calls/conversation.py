@@ -96,6 +96,7 @@ class Conversation:
         endpointer: Endpointer | None = None,
         ack_clip: np.ndarray | None = None,  # played when an utterance is captured
         warn_clip: np.ndarray | None = None,  # played before a planned hang-up
+        ready_clip: np.ndarray | None = None,  # played when an opening ends: your turn
         fallback_text: Callable[[str], Awaitable[None]] | None = None,
         barge_in: str = "queue",
         hangup_grace: float = 5.0,
@@ -117,7 +118,7 @@ class Conversation:
         self._background: set[asyncio.Task[None]] = set()
         self.speech, self.respond, self.on_hangup = speech, respond, on_hangup
         self.fallback_text = fallback_text  # gets the reply as text when speaking it fails
-        self._ack, self._warn = ack_clip, warn_clip
+        self._ack, self._warn, self._ready = ack_clip, warn_clip, ready_clip
         self.filler_after = filler_after  # seconds of waiting for the agent before the filler
         self.fillers = fillers  # one is picked at random each time; () turns it off
         self.filler_cache = filler_cache  # directory holding the filler audio between calls
@@ -271,9 +272,16 @@ class Conversation:
             if protected:
                 await self.playback.wait_idle()
         finally:
+            self.touch()  # silence is counted from the end of speech, not from its start
             if protected:
                 self._protected = False
                 self._endpointer.reset()  # whatever they said meanwhile was not for us
+
+    async def cue(self) -> None:
+        """The opening is over and the call goes on: let the caller hear that it is their turn."""
+        await self.playback.wait_idle()
+        if self._ready is not None and not self.closed:
+            self.playback.play(self._ready)
 
     async def grace(self, seconds: float) -> bool:
         """About to hang up: warn with two falling beeps and give the caller `seconds` to speak.
@@ -320,9 +328,15 @@ class Conversation:
         self.last_active = time.monotonic()
 
     def idle_for(self) -> float:
-        """Seconds since anybody spoke; a reply that is still playing counts as activity."""
+        """Seconds of silence. A reply that is playing, or work in progress, is activity, and the
+        silence is counted from when it ends: a briefing or answer that lasts longer than the
+        idle timeout must not end the call the moment it finishes. Polled every tick, so the
+        start of the silence is off by at most one tick."""
         working = self._task is not None and not self._task.done()
-        return 0.0 if working or self.playback.busy else time.monotonic() - self.last_active
+        if working or self.playback.busy:
+            self.touch()
+            return 0.0
+        return time.monotonic() - self.last_active
 
     def _say_in_log(self, who: str, text: str) -> None:
         if self.log_text:

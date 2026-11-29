@@ -1082,6 +1082,7 @@ class XmppAdapter(BasePlatformAdapter):
                 vad_level=self._calls_cfg["vad_level"],
                 ack_tone=self._calls_cfg["ack_tone"],
                 warn_tone=self._calls_cfg["warn_tone"],
+                ready_tone=self._calls_cfg["ready_tone"],
                 session=self._calls_cfg["session"],
                 session_title=self._calls_cfg["session_title"],
                 barge_in=self._calls_cfg["barge_in"],
@@ -3343,6 +3344,7 @@ def _calls_settings(extra: Any) -> Dict[str, Any]:
         "session_title": " ".join(str(raw.get("session_title") or "").split())[:200],
         "ack_tone": _tone(raw.get("ack_tone", True)),
         "warn_tone": _tone(raw.get("warn_tone", True)),
+        "ready_tone": _tone(raw.get("ready_tone", True)),
         "max_calls_per_hour": min(100, max(1, number("max_calls_per_hour", _CALL_TOOL_LIMIT, int))),
         "opening_max_chars": min(10000, max(50, number("opening_max_chars", _OPENING_LIMIT, int))),
         "allowed_users": sorted(
