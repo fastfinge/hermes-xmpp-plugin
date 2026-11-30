@@ -145,6 +145,7 @@ multiplexed gateway read [Multiple Hermes profiles](#multiple-hermes-profiles).
 | `home_channel` | `XMPP_HOME_CHANNEL` | none | Default JID or room for cron and `send_message` delivery. YAML may be a string or `{chat_id: ...}`. |
 | `omemo_enabled` / `omemo.enabled` | `XMPP_OMEMO_ENABLED` | `true` | OMEMO is used only when `slixmpp-omemo` and `omemo` are installed; if enabled but missing, a warning is logged and chat is plaintext over TLS. |
 | `omemo_storage_path` / `omemo.storage_path` | `XMPP_OMEMO_STORAGE_PATH` | `<profile home>/xmpp_omemo.json` | OMEMO key file. One file per profile. |
+| `omemo.allow_plaintext_fallback` / `omemo_allow_plaintext_fallback` | `XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK` | `false` | Send unencrypted when OMEMO encryption fails. Off: the message is withheld and the failure reported (see OMEMO). |
 | `plaintext_peers` | `XMPP_PLAINTEXT_PEERS` | none | Peers that get unencrypted messages (see OMEMO). |
 | `agent_peers` | `XMPP_AGENT_PEERS` | none | Partner agents (see Several agents). |
 | `agent_peer_limit` | none | `4` | Messages accepted from one partner agent per 10 minutes; the rest are dropped with a log warning. Whole number 1-1000, anything else uses the default. |
@@ -186,10 +187,30 @@ xmpp:
 
 On first connect, the adapter generates an OMEMO device key and publishes it to
 the server. This may take a few seconds — the adapter waits for initialization
-before sending encrypted messages. If the recipient hasn't published device keys
-yet, or encryption fails for any other reason, the message is sent **unencrypted** (with a log
-warning `OMEMO: encryption failed for ..., sending plaintext`). Inbound OMEMO messages that cannot
-be decrypted are dropped with a log warning.
+before sending encrypted messages.
+
+**Encryption failures fail closed.** If a contact uses OMEMO and encryption fails
+(no published device keys, a stale device list, a broken session), the reply is
+**not sent at all**: it is never downgraded to plaintext, because that would
+silently drop the end-to-end guarantee the contact relies on. The send returns an
+error (`OMEMO encryption failed ... The message was not sent`), the failure is
+logged at error level, and the chat gets one short plaintext notice that a reply
+could not be encrypted (rate-limited to one per 10 minutes; it never contains the
+message). Edits (XEP-0308) fail the same way.
+
+If you accept TLS-only delivery to a contact whose OMEMO is broken, opt in
+explicitly:
+
+```yaml
+xmpp:
+  omemo:
+    allow_plaintext_fallback: true
+```
+
+(or `XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK=true`). With that setting a failed
+encryption is logged and the message goes out unencrypted, readable by your
+server operator. Inbound OMEMO messages that cannot be decrypted are dropped with
+a log warning.
 
 Before encrypting to a contact the adapter downloads their OMEMO device list (at most
 once per 10 minutes). Without this, a fresh account that has not yet heard from the contact
@@ -295,9 +316,10 @@ supporting XEP-0444, XEP-0461, and XEP-0394.
 - DM rejected: add your bare JID to `XMPP_ALLOWED_USERS`.
 - MUC silent: add room to `XMPP_MUC_ROOMS`, invite the bot, and put the sender's personal JID in
   `muc_allowed_users` (or `allowed_users`).
-- Replies arrive unencrypted although OMEMO is on: look for the `OMEMO: encryption failed ...
-  sending plaintext` warning; usually `NoEligibleDevices` (the contact has no published OMEMO
-  devices yet). Device lists are re-downloaded at most every 10 minutes.
+- Replies are withheld although OMEMO is on: look for the `OMEMO: encryption failed ... message
+  NOT sent` error; usually `NoEligibleDevices` (the contact has no published OMEMO devices yet).
+  Device lists are re-downloaded at most every 10 minutes. To allow TLS-only delivery to that
+  contact instead, set `xmpp.omemo.allow_plaintext_fallback: true`.
 - Audio calls: see [Troubleshooting calls](#troubleshooting-calls).
 
 ## Features in depth

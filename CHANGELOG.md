@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.5] — OMEMO fails closed
+
+### Changed
+
+- **A message that cannot be OMEMO-encrypted is no longer sent in plaintext.** When
+  encryption fails for a contact who uses OMEMO (no eligible devices, a stale
+  device list, a broken session), `send()` now returns an error and the message
+  is withheld; `edit_message()` does the same for XEP-0308 corrections. Both
+  paths used to log a warning and put the plaintext on the wire, readable by the
+  server. The chat gets one short plaintext notice that a reply could not be
+  encrypted (rate-limited to one per 10 minutes; it never includes the message),
+  and the failure is logged at error level. The host is told the failure is final
+  (`_send_retry_is_final`) so it neither retries nor re-sends the body as plain
+  text.
+- `xmpp.omemo.allow_plaintext_fallback` (also `omemo_allow_plaintext_fallback`,
+  `XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK`) restores the old behaviour as an
+  explicit opt-in, default off.
+
+No manifest or dependency change.
+
 ## [0.6.4] — Idle timer counts from the end of speech
 
 ### Added

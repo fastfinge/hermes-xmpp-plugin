@@ -1,7 +1,7 @@
 name: hermes-xmpp-plugin
 label: XMPP/Jabber
 kind: platform
-version: 0.6.4
+version: 0.6.5
 requires_hermes: ">=0.22.5"
 description: >
   Third-party XMPP/Jabber gateway platform plugin for Hermes Agent. Supports
@@ -62,6 +62,10 @@ optional_env:
   - name: XMPP_OMEMO_STORAGE_PATH
     description: Path to OMEMO device key JSON storage
     prompt: OMEMO storage path
+    password: false
+  - name: XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK
+    description: Send a message unencrypted when OMEMO encryption fails. Off by default, in which case the message is withheld and the failure reported.
+    prompt: Allow plaintext fallback when OMEMO fails? true/false
     password: false
   - name: XMPP_MAX_MESSAGE_LENGTH
     description: Per-stanza body length cap in Unicode code-points (default 10000). Long messages are split into multiple stanzas.

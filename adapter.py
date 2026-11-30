@@ -554,6 +554,24 @@ _AGENT_PROMPT = (
 )
 
 
+class OmemoEncryptionError(RuntimeError):
+    """OMEMO could not produce a ciphertext for a contact that uses OMEMO.
+
+    Raised instead of silently falling back to plaintext: a message meant to be
+    end-to-end encrypted must never reach the server in the clear without the
+    operator explicitly opting in (``omemo.allow_plaintext_fallback``).
+    """
+
+
+# Sent in plaintext, on purpose, when a reply is withheld. It names no message
+# content: it tells the person that something did not arrive and why.
+_OMEMO_FAILURE_NOTICE = (
+    "⚠️ A reply could not be end-to-end encrypted (OMEMO) and was not sent. "
+    "Nothing was delivered in plaintext. The bot operator should check the "
+    "OMEMO keys on the receiving device."
+)
+
+
 class XmppAdapter(BasePlatformAdapter):
     """slixmpp-backed adapter satisfying BasePlatformAdapter."""
 
@@ -734,6 +752,22 @@ class XmppAdapter(BasePlatformAdapter):
         ) or str(Path(_hermes_home()) / "xmpp_omemo.json")
         self._omemo_initialized = asyncio.Event()
         self._omemo_initialized_occurred = False
+        # Fail closed: a message for a contact who uses OMEMO is never sent in
+        # the clear because encryption failed. Sending it unencrypted instead is
+        # an explicit operator choice (it silently drops the end-to-end
+        # guarantee the contact expects).
+        if isinstance(omemo_cfg, dict) and "allow_plaintext_fallback" in omemo_cfg:
+            self._omemo_plaintext_fallback: bool = _truthy(
+                omemo_cfg.get("allow_plaintext_fallback")
+            )
+        else:
+            self._omemo_plaintext_fallback = _truthy(
+                extra.get(
+                    "omemo_allow_plaintext_fallback",
+                    _scoped_getenv("XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK", "false"),
+                )
+            )
+        self._omemo_warned: Dict[str, float] = {}  # chat -> monotonic time of last failure notice
 
         # True only for the one-shot send_xmpp_message() path: connect as an
         # ephemeral second resource without taking (or releasing) the
@@ -1140,6 +1174,54 @@ class XmppAdapter(BasePlatformAdapter):
             and mtype == "chat"
             and self._bare(chat_id).lower() not in self._plaintext_peers
         )
+
+    def _omemo_failure_result(self, chat_id: str, exc: BaseException, *, action: str) -> SendResult:
+        """Build the fail-closed result for a message that could not be encrypted.
+
+        ``raw_response["omemo_failure"]`` lets :meth:`_send_retry_is_final` stop the
+        host from retrying or re-sending the payload as plain text.
+        """
+        return SendResult(
+            success=False,
+            error=(
+                f"OMEMO encryption failed for {chat_id}: {exc}. "
+                f"The {action} was not sent; plaintext fallback is disabled "
+                "(xmpp.omemo.allow_plaintext_fallback)."
+            ),
+            raw_response={"omemo_failure": True},
+            retryable=False,
+        )
+
+    async def _warn_omemo_failure(self, chat_id: str) -> None:
+        """Tell the chat, in plaintext, that a reply was withheld — never its content.
+
+        Rate-limited to one notice per chat per 10 minutes so a persistent key
+        problem cannot flood the conversation. Failures here are logged only:
+        the caller still returns the send failure.
+        """
+        if self.client is None:
+            return
+        now = time.monotonic()
+        last = self._omemo_warned.get(chat_id)
+        if last is not None and now - last < 600:
+            return
+        if len(self._omemo_warned) > 64:
+            self._omemo_warned = {j: t for j, t in self._omemo_warned.items() if now - t < 600}
+        self._omemo_warned[chat_id] = now
+        try:
+            msg = self.client.make_message(
+                mto=chat_id, mbody=_OMEMO_FAILURE_NOTICE, mtype="chat"
+            )
+            msg.send()
+        except Exception:
+            logger.debug(
+                "xmpp: could not send the OMEMO failure notice to %s", chat_id, exc_info=True
+            )
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A fail-closed OMEMO result must not be retried or re-sent as plain text."""
+        raw = getattr(result, "raw_response", None)
+        return isinstance(raw, dict) and bool(raw.get("omemo_failure"))
 
     async def _refresh_omemo_devices(self, jid: Any) -> None:
         """Download the peer's OMEMO device list before encrypting to them.
@@ -1991,15 +2073,32 @@ class XmppAdapter(BasePlatformAdapter):
 
         mtype = "groupchat" if self._is_muc(chat_id) else "chat"
 
-        # OMEMO encrypt when available
+        # OMEMO encrypt when available. If encryption fails for a contact who
+        # uses OMEMO, fail closed: the message is withheld and the failure is
+        # reported. Sending it in the clear would silently drop the end-to-end
+        # guarantee the contact relies on; that fallback is opt-in only.
         if self._use_omemo(chat_id, mtype):
             try:
                 return await self._send_encrypted(chat_id, content)
-            except Exception as exc:
+            except OmemoEncryptionError as exc:
+                if not self._omemo_plaintext_fallback:
+                    logger.error(
+                        "OMEMO: encryption failed for %s (%s); message NOT sent "
+                        "(set xmpp.omemo.allow_plaintext_fallback: true to allow "
+                        "an unencrypted fallback)",
+                        chat_id, exc,
+                    )
+                    await self._warn_omemo_failure(chat_id)
+                    return self._omemo_failure_result(chat_id, exc, action="message")
                 logger.warning(
-                    "OMEMO: encryption failed for %s (%s), sending plaintext", chat_id, exc
+                    "OMEMO: encryption failed for %s (%s), sending plaintext "
+                    "because omemo.allow_plaintext_fallback is enabled",
+                    chat_id, exc,
                 )
                 # fall through to plain send
+            except Exception as exc:
+                logger.exception("xmpp: encrypted send failed")
+                return SendResult(success=False, error=str(exc), retryable=True)
 
         try:
             client_local = self.client  # type: ignore[assignment]
@@ -2137,34 +2236,58 @@ class XmppAdapter(BasePlatformAdapter):
                 mbody=content,
             )
 
-            # OMEMO encrypt for 1:1 chats (same path as send())
+            # OMEMO encrypt for 1:1 chats (same path as send()). An edit that
+            # cannot be encrypted is withheld, never sent in the clear.
             if self._use_omemo(chat_id, mtype):
+                xep_0384 = client_local["xep_0384"]
+                recipient_jid = JID(chat_id)
+                encrypted = None
                 try:
-                    xep_0384 = client_local["xep_0384"]
-                    recipient_jid = JID(chat_id)
                     await self._refresh_omemo_devices(recipient_jid)
                     encrypted, errors = await xep_0384.encrypt_message(stanza, {recipient_jid})
                     if errors:
                         logger.info("OMEMO: edit encryption non-critical errors: %s", errors)
-                    if encrypted is not None:
-                        stanza = encrypted
-                        # encrypt_message clear()s the stanza and rebuilds with only
-                        # OMEMO elements — manually restore the <replace> element that
-                        # was stripped during encryption (see slixmpp-omemo docstring:
-                        # "other elements such as read markers are lost and have to be
-                        # copied over manually").
-                        stanza["replace"]["id"] = message_id
-                        # XEP-0380 EME hint for compatibility
-                        if "xep_0380" in self._registered_plugins:
-                            try:
-                                import oldmemo
-                                ns = oldmemo.oldmemo.NAMESPACE
-                                stanza["eme"]["namespace"] = ns
-                                stanza["eme"]["name"] = client_local["xep_0380"].mechanisms[ns]
-                            except Exception:
-                                pass
                 except Exception as exc:
-                    logger.warning("OMEMO: edit encryption failed for %s (%s), sending plaintext", chat_id, exc)
+                    if not self._omemo_plaintext_fallback:
+                        logger.error(
+                            "OMEMO: edit encryption failed for %s (%s); edit NOT sent",
+                            chat_id, exc,
+                        )
+                        await self._warn_omemo_failure(chat_id)
+                        return self._omemo_failure_result(chat_id, exc, action="edit")
+                    logger.warning(
+                        "OMEMO: edit encryption failed for %s (%s), sending plaintext "
+                        "because omemo.allow_plaintext_fallback is enabled",
+                        chat_id, exc,
+                    )
+
+                if encrypted is None:
+                    if not self._omemo_plaintext_fallback:
+                        exc = OmemoEncryptionError(
+                            "OMEMO produced no ciphertext for the edit"
+                        )
+                        logger.error(
+                            "OMEMO: edit for %s produced no ciphertext; edit NOT sent", chat_id
+                        )
+                        await self._warn_omemo_failure(chat_id)
+                        return self._omemo_failure_result(chat_id, exc, action="edit")
+                else:
+                    stanza = encrypted
+                    # encrypt_message clear()s the stanza and rebuilds with only
+                    # OMEMO elements — manually restore the <replace> element that
+                    # was stripped during encryption (see slixmpp-omemo docstring:
+                    # "other elements such as read markers are lost and have to be
+                    # copied over manually").
+                    stanza["replace"]["id"] = message_id
+                    # XEP-0380 EME hint for compatibility
+                    if "xep_0380" in self._registered_plugins:
+                        try:
+                            import oldmemo
+                            ns = oldmemo.oldmemo.NAMESPACE
+                            stanza["eme"]["namespace"] = ns
+                            stanza["eme"]["name"] = client_local["xep_0380"].mechanisms[ns]
+                        except Exception:
+                            pass
 
             stanza.send()
             msg_id = None
@@ -2292,13 +2415,26 @@ class XmppAdapter(BasePlatformAdapter):
 
         recipient_jid = JID(chat_id)
         await self._refresh_omemo_devices(recipient_jid)
-        message, encryption_errors = await xep_0384.encrypt_message(stanza, {recipient_jid})
+        try:
+            message, encryption_errors = await xep_0384.encrypt_message(stanza, {recipient_jid})
+        except Exception as exc:
+            # Encryption itself failed — not the send below. Fail closed unless
+            # the operator opted in to plaintext.
+            raise OmemoEncryptionError(str(exc) or exc.__class__.__name__) from exc
 
         if encryption_errors:
             logger.info("OMEMO: encryption non-critical errors: %s", encryption_errors)
 
         if message is None:
-            logger.warning("OMEMO: nothing to encrypt, falling back to plaintext")
+            if not self._omemo_plaintext_fallback:
+                raise OmemoEncryptionError(
+                    "OMEMO produced no ciphertext for the recipient's devices"
+                )
+            logger.warning(
+                "OMEMO: nothing to encrypt for %s, sending plaintext because "
+                "omemo.allow_plaintext_fallback is enabled",
+                chat_id,
+            )
             client_local = self.client  # type: ignore[assignment]
             stanza = client_local.send_message(mto=chat_id, mbody=content, mtype=mtype, mchat_state="active")
             msg_id = None
@@ -3583,6 +3719,10 @@ def _apply_yaml_config(yaml_cfg: dict, xmpp_cfg: dict) -> Optional[dict[str, Any
         omemo_extra.setdefault("omemo", {})["enabled"] = raw["omemo_enabled"]
     if "omemo_storage_path" in raw:
         omemo_extra.setdefault("omemo", {})["storage_path"] = raw["omemo_storage_path"]
+    if "omemo_allow_plaintext_fallback" in raw:
+        omemo_extra.setdefault("omemo", {})["allow_plaintext_fallback"] = raw[
+            "omemo_allow_plaintext_fallback"
+        ]
     if omemo_extra:
         extra.update(omemo_extra)
 

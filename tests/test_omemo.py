@@ -292,3 +292,220 @@ async def test_send_encrypted_short_message_single_chunk():
     result = await a._send_encrypted("user@example.org", "short and sweet")
     assert result.success is True
     assert a._send_encrypted_one.await_count == 1
+
+
+# ------------------------------------------------------------------
+# Fail closed: an OMEMO send that cannot be encrypted is withheld, never
+# downgraded to plaintext unless the operator opts in.
+# ------------------------------------------------------------------
+
+
+class _Stanza(dict):
+    """Minimal slixmpp stanza stand-in: item access, id, send()."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.sent = False
+        self.xml = MagicMock()
+
+    def send(self):
+        self.sent = True
+
+    def set_from(self, _jid):
+        return None
+
+
+class _FakeClient:
+    def __init__(self, encrypt=None):
+        self.boundjid = "bot@example.org/phone"
+        self.sent_stanzas = []
+        self.plain_bodies = []
+        self.corrections = []
+        self._plugins = {
+            "xep_0308": MagicMock(build_correction=self._build_correction),
+        }
+        self._encrypt = encrypt
+
+    def _build_correction(self, **kwargs):
+        stanza = _Stanza(**kwargs)
+        self.corrections.append(stanza)
+        return stanza
+
+    def make_message(self, **kwargs):
+        stanza = _Stanza(**kwargs)
+        self.sent_stanzas.append(stanza)
+        return stanza
+
+    def send_message(self, **kwargs):
+        self.plain_bodies.append(kwargs.get("mbody"))
+        stanza = _Stanza(**kwargs)
+        self.sent_stanzas.append(stanza)
+        return stanza
+
+    def __getitem__(self, name):
+        if name == "xep_0384" and self._encrypt is not None:
+            return self._encrypt
+        if name in self._plugins:
+            return self._plugins[name]
+        raise KeyError(name)
+
+
+def _omemo_adapter(**extra):
+    a = adapter.XmppAdapter(Config(extra={"jid": "bot@example.org", "password": "secret", **extra}))
+    a._registered_plugins = {"xep_0384"}
+    return a
+
+
+@pytest.mark.asyncio
+async def test_omemo_failure_withholds_the_message(monkeypatch):
+    """A failed encryption must not put the body on the wire in plaintext."""
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter()
+    a.client = _FakeClient()
+
+    async def boom(chat_id, content):
+        raise adapter.OmemoEncryptionError("NoEligibleDevices")
+
+    a._send_encrypted = boom
+
+    result = await a.send("user@example.org", "the secret plan")
+
+    assert result.success is False
+    assert "not sent" in result.error
+    assert result.retryable is False
+    assert result.raw_response == {"omemo_failure": True}
+    # No message body reached the client — only the short failure notice.
+    assert a.client.plain_bodies == []
+    assert [s.get("mbody") for s in a.client.sent_stanzas] == [adapter._OMEMO_FAILURE_NOTICE]
+    assert all("secret plan" not in str(s) for s in a.client.sent_stanzas)
+
+
+@pytest.mark.asyncio
+async def test_omemo_failure_notice_is_rate_limited(monkeypatch):
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter()
+    a.client = _FakeClient()
+
+    async def boom(chat_id, content):
+        raise adapter.OmemoEncryptionError("NoEligibleDevices")
+
+    a._send_encrypted = boom
+
+    await a.send("user@example.org", "one")
+    await a.send("user@example.org", "two")
+
+    assert len(a.client.sent_stanzas) == 1  # one notice, not one per attempt
+
+
+@pytest.mark.asyncio
+async def test_plaintext_fallback_is_explicit_opt_in(monkeypatch):
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter(omemo={"allow_plaintext_fallback": True})
+    a.client = _FakeClient()
+
+    async def boom(chat_id, content):
+        raise adapter.OmemoEncryptionError("NoEligibleDevices")
+
+    a._send_encrypted = boom
+
+    result = await a.send("user@example.org", "the secret plan")
+
+    assert result.success is True
+    assert [s.get("mbody") for s in a.client.sent_stanzas] == ["the secret plan"]
+
+
+@pytest.mark.asyncio
+async def test_send_encrypted_one_raises_when_no_ciphertext(monkeypatch):
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter()
+    plugin = MagicMock()
+
+    async def no_ciphertext(stanza, recipients):
+        return None, {}
+
+    plugin.encrypt_message = no_ciphertext
+    plugin.refresh_device_lists = AsyncMock()
+    a.client = _FakeClient(encrypt=plugin)
+
+    with pytest.raises(adapter.OmemoEncryptionError):
+        await a._send_encrypted_one("user@example.org", "the secret plan")
+
+    assert a.client.plain_bodies == []
+
+
+@pytest.mark.asyncio
+async def test_edit_is_withheld_when_encryption_fails(monkeypatch):
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter()
+    a._registered_plugins = {"xep_0384", "xep_0308"}
+    plugin = MagicMock()
+    plugin.refresh_device_lists = AsyncMock()
+
+    async def boom(stanza, recipients):
+        raise RuntimeError("NoEligibleDevices")
+
+    plugin.encrypt_message = boom
+    a.client = _FakeClient(encrypt=plugin)
+
+    result = await a.edit_message("user@example.org", "msg-1", "corrected text")
+
+    assert result.success is False
+    assert result.raw_response == {"omemo_failure": True}
+    assert a.client.plain_bodies == []
+    assert a.client.corrections and a.client.corrections[-1].sent is False
+    assert all(s.get("mbody") != "corrected text" for s in a.client.sent_stanzas)
+
+
+@pytest.mark.asyncio
+async def test_edit_plaintext_fallback_is_explicit_opt_in(monkeypatch):
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter(omemo={"allow_plaintext_fallback": True})
+    a._registered_plugins = {"xep_0384", "xep_0308"}
+    plugin = MagicMock()
+    plugin.refresh_device_lists = AsyncMock()
+
+    async def boom(stanza, recipients):
+        raise RuntimeError("NoEligibleDevices")
+
+    plugin.encrypt_message = boom
+    a.client = _FakeClient(encrypt=plugin)
+
+    result = await a.edit_message("user@example.org", "msg-1", "corrected text")
+
+    assert result.success is True
+    assert a.client.corrections[-1].sent is True
+    assert a.client.corrections[-1]["mbody"] == "corrected text"
+
+
+def test_allow_plaintext_fallback_config_sources(monkeypatch):
+    for name in ("XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK",):
+        monkeypatch.delenv(name, raising=False)
+
+    assert _omemo_adapter()._omemo_plaintext_fallback is False
+    assert _omemo_adapter(omemo={"allow_plaintext_fallback": True})._omemo_plaintext_fallback is True
+    assert _omemo_adapter(omemo_allow_plaintext_fallback="yes")._omemo_plaintext_fallback is True
+
+    monkeypatch.setenv("XMPP_OMEMO_ALLOW_PLAINTEXT_FALLBACK", "true")
+    assert _omemo_adapter()._omemo_plaintext_fallback is True
+
+
+def test_apply_yaml_config_seeds_plaintext_fallback():
+    extra = adapter._apply_yaml_config(
+        {},
+        {
+            "jid": "bot@example.org",
+            "password": "secret",
+            "omemo_allow_plaintext_fallback": True,
+        },
+    )
+    assert extra["omemo"]["allow_plaintext_fallback"] is True
+
+
+def test_omemo_failure_result_is_final():
+    """The host must not retry it or re-send the body as plain text."""
+    a = _omemo_adapter()
+    result = a._omemo_failure_result(
+        "user@example.org", adapter.OmemoEncryptionError("x"), action="message"
+    )
+    assert a._send_retry_is_final(result) is True
+    assert a._send_retry_is_final(adapter.SendResult(success=False, error="other")) is False
