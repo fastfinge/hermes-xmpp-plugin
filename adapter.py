@@ -2671,12 +2671,29 @@ class XmppAdapter(BasePlatformAdapter):
             + (iv + key).hex()
         )
 
-        if caption:
-            caption_result = await self._send_encrypted_one(chat_id, caption)
-            if not caption_result.success:
-                return caption_result
+        try:
+            if caption:
+                # A separate message: receiving clients only auto-detect the link
+                # when the body is exactly the aesgcm:// URL.
+                caption_result = await self._send_encrypted_one(chat_id, caption)
+                if not caption_result.success:
+                    return caption_result
+            result = await self._send_encrypted_one(chat_id, link)
+        except OmemoEncryptionError as exc:
+            # Same fail-closed contract as a text message (see send()): report the
+            # failure as final so the host neither retries nor re-sends the file
+            # as a plain https link, tell the chat a file was withheld, and never
+            # fall back to an unencrypted upload — uploading plaintext is exactly
+            # what this path exists to prevent.
+            logger.error(
+                "OMEMO: encryption failed for %s (%s); attachment NOT sent", chat_id, exc
+            )
+            await self._warn_omemo_failure(chat_id)
+            return self._omemo_failure_result(chat_id, exc, action="attachment")
+        except Exception as exc:
+            logger.exception("xmpp: encrypted attachment send failed")
+            return SendResult(success=False, error=str(exc), retryable=True)
 
-        result = await self._send_encrypted_one(chat_id, link)
         if result.success:
             logger.info(
                 "xmpp: %s sent to %s OMEMO-encrypted (XEP-0454, %d bytes plaintext)",

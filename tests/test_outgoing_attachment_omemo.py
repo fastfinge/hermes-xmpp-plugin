@@ -114,3 +114,34 @@ async def test_upload_failure_is_reported_not_sent(tmp_path):
     assert result.success is False
     assert "slot request failed" in (result.error or "")
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_encryption_failure_fails_closed_and_is_final(tmp_path):
+    """A file that cannot be encrypted is withheld — never retried or re-sent as a link.
+
+    Same contract as a text message: raising out of the send would leave the host
+    free to retry, and a retry that falls back to the plain https upload is the
+    exact leak this path exists to prevent.
+    """
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(JPEG)
+    bot, _, sent = _bot()
+    warned = []
+
+    async def boom(chat_id, content):
+        raise adapter.OmemoEncryptionError("no eligible devices")
+
+    async def warn(chat_id):
+        warned.append(chat_id)
+
+    bot._send_encrypted_one = boom
+    bot._warn_omemo_failure = warn
+
+    result = await bot._upload_and_send_encrypted("user@example.org", str(path), None)
+
+    assert result.success is False
+    assert result.retryable is False
+    assert bot._send_retry_is_final(result), "host would retry and re-send plaintext"
+    assert warned == ["user@example.org"]
+    assert sent == []
