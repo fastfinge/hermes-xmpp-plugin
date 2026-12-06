@@ -438,8 +438,11 @@ async def test_send_voice_falls_back_to_upload(fake_adapter, fake_client):
             chat_id="user@example.org",
             audio_path="/tmp/voice.ogg",
         )
-    # Falls back to _upload_and_send which calls send_message
-    fake_client.send_message.assert_called()
+    # Falls back to _upload_and_send, which builds the attachment message
+    # itself (body + XEP-0066 OOB) rather than calling send_message(): a bare
+    # body-URL is exactly what made clients render the file as a plain link.
+    fake_client.make_message.assert_called_once()
+    assert fake_client.make_message.return_value.send.called
     assert result.success is True
 
 
