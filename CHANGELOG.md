@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — valid XEP-0394 markup
+
+### Fixed
+
+- **Formatting markup (XEP-0394) was sent twice, with each span carrying its
+  child element twice.** `_build_markup()` constructed `EmphasisType(parent=span)`
+  (which already attaches the element) and then appended its `.xml` again, and at
+  the end appended every span to `<markup/>` although `parent=markup` had done
+  that too. Receiving clients got duplicated spans with two identical children,
+  which renders as empty or doubled formatting. Each span is now emitted once
+  with exactly one child.
+- **Inline code spans covered the backtick delimiters.** The span for `` `x=1` ``
+  ran from the opening tick to the closing one, so a client that renders markup
+  styled the backticks as code while they stayed visible in the text. Offsets now
+  cover the code text only, and the pattern's lookarounds keep triple-backtick
+  fences from being parsed as inline code.
+
 ## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed

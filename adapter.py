@@ -2360,30 +2360,26 @@ class XmppAdapter(BasePlatformAdapter):
         spans: List[Any] = []
         import re
         for m in re.finditer(r'\*\*(.+?)\*\*|__(.+?)__', body, re.DOTALL):
-            start = m.start()
-            end = m.end()
             span = Span(parent=markup)
-            span["start"] = start
-            span["end"] = end
-            span.xml.append(EmphasisType(parent=span).xml)
+            span["start"] = m.start()
+            span["end"] = m.end()
+            EmphasisType(parent=span)
             spans.append(span)
-        for m in re.finditer(r'`{1,2}([^`]+)`{1,2}', body, re.DOTALL):
-            start = m.start()
-            end = m.end()
+        for m in re.finditer(r'(?<!`)(`{1,2})([^`]+)\1(?!`)', body, re.DOTALL):
+            # Span only the code text, not the delimiting backticks. The
+            # lookarounds/backreference keep triple-backtick fences from
+            # being parsed as inline code.
+            ticks = len(m.group(1))
             span = Span(parent=markup)
-            span["start"] = start
-            span["end"] = end
-            span.xml.append(CodeType(parent=span).xml)
+            span["start"] = m.start() + ticks
+            span["end"] = m.end() - ticks
+            CodeType(parent=span)
             spans.append(span)
         for m in re.finditer(r'```(.+?)```', body, re.DOTALL):
-            start = m.start()
-            end = m.end()
             bcode = BlockCode(parent=markup)
-            bcode["start"] = start
-            bcode["end"] = end
+            bcode["start"] = m.start()
+            bcode["end"] = m.end()
             spans.append(bcode)
-        for s in spans:
-            markup.xml.append(s.xml)
         return markup if spans else None
 
     async def _send_encrypted(self, chat_id: str, content: str) -> SendResult:
