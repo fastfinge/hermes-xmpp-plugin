@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — inbound attachments reach the agent
+
+### Added
+
+- **Images, video and documents sent by a contact are downloaded and handed to
+  the agent as attachments instead of being dropped.** Until now only audio had
+  an inbound path (the STT voice-note flow); any other attachment — XEP-0066
+  OOB, XEP-0447 SFS, or the bare `aesgcm://` link an OMEMO payload carries —
+  ended as text, and the `aesgcm://` case was dropped outright to keep the key
+  out of the transcript. The new media path reuses the voice downloader's
+  guarantees (trusted-host policy, Hermes' SSRF client, the
+  `gateway.max_inbound_media_bytes` cap), decrypts XEP-0454 payloads with the
+  key from the link, and caches the result through `cache_media_bytes_async`, so
+  the agent receives a normal image/video/document attachment. Audio is still
+  owned by the voice path, a captioned message is still plain text, and an
+  encrypted link that cannot be fetched is still withheld rather than handed to
+  the model.
+
+`_fetch_attachment()` now holds the shared download/decrypt code for both paths;
+`_cache_voice_attachment()` is a thin wrapper over it.
+
 ## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed
