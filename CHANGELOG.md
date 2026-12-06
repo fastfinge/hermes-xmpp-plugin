@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] — attachments are real attachments, encrypted to OMEMO peers
+## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed
 
@@ -23,6 +23,13 @@ All notable changes to this project will be documented in this file.
   dropping the attachment, and an attachment that cannot be encrypted fails
   closed like a message does. The plaintext is encrypted a chunk at a time into
   a temp file, so a large video costs one chunk of RAM instead of its own size.
+- **An attachment link never takes the `omemo.allow_plaintext_fallback`
+  opt-in.** That setting is a deliberate choice for text, but an `aesgcm://`
+  body sent in the clear publishes the decryption key next to the ciphertext the
+  upload service already holds — worse than an ordinary unencrypted upload,
+  which at least does not pretend to be private. An attachment that cannot be
+  encrypted is now withheld with the usual warning, while text messages keep
+  honouring the setting.
 - **Files sent with `send_document` / `send_image_file` / `send_video` arrive as
   real attachments instead of plain text links.** The generic upload path
   (XEP-0363) sent a message whose only payload was the URL in `<body>`;

@@ -1,7 +1,7 @@
 name: hermes-xmpp-plugin
 label: XMPP/Jabber
 kind: platform
-version: 0.6.5
+version: 0.6.6
 requires_hermes: ">=0.22.5"
 description: >
   Third-party XMPP/Jabber gateway platform plugin for Hermes Agent. Supports
