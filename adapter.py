@@ -2402,8 +2402,16 @@ class XmppAdapter(BasePlatformAdapter):
                 return last_result
         return last_result
 
-    async def _send_encrypted_one(self, chat_id: str, content: str) -> SendResult:
-        """Encrypt and send a single OMEMO stanza (one chunk)."""
+    async def _send_encrypted_one(
+        self, chat_id: str, content: str, *, allow_plaintext_fallback: bool = True
+    ) -> SendResult:
+        """Encrypt and send a single OMEMO stanza (one chunk).
+
+        ``allow_plaintext_fallback=False`` refuses the operator's
+        ``omemo.allow_plaintext_fallback`` opt-in for this message. Attachments
+        pass it: their body is an ``aesgcm://`` link, and sending that in the
+        clear hands the server the key along with the ciphertext.
+        """
         if self.client is None:
             return SendResult(success=False, error="xmpp not connected", retryable=True)
         client_local = self.client  # type: ignore[assignment]
@@ -2426,7 +2434,7 @@ class XmppAdapter(BasePlatformAdapter):
             logger.info("OMEMO: encryption non-critical errors: %s", encryption_errors)
 
         if message is None:
-            if not self._omemo_plaintext_fallback:
+            if not (allow_plaintext_fallback and self._omemo_plaintext_fallback):
                 raise OmemoEncryptionError(
                     "OMEMO produced no ciphertext for the recipient's devices"
                 )
@@ -2688,7 +2696,9 @@ class XmppAdapter(BasePlatformAdapter):
                 caption_result = await self._send_encrypted_one(chat_id, caption)
                 if not caption_result.success:
                     return caption_result
-            result = await self._send_encrypted_one(chat_id, link)
+            result = await self._send_encrypted_one(
+                chat_id, link, allow_plaintext_fallback=False
+            )
         except OmemoEncryptionError as exc:
             # Same fail-closed contract as a text message (see send()): report the
             # failure as final so the host neither retries nor re-sends the file

@@ -371,6 +371,29 @@ the clarification back to Hermes automatically.
 XMPP platform config in `config.yaml`. This forces the numbered text fallback
 path even when the `xep_0004` plugin is registered.
 
+### Files and documents (XEP-0066 OOB + XEP-0447 SFS)
+
+`send_document`, `send_image_file` and `send_video` upload with XEP-0363 and
+then send the file as an attachment rather than a URL pasted into the body:
+XEP-0066 OOB for older clients, XEP-0447 Stateless File Sharing for the metadata
+(media type, name, size, disposition `inline` for images and video and
+`attachment` otherwise), and the caption — or the URL when there is no caption —
+in `<body>`, so a client that understands neither extension still gets something
+usable.
+
+If the contact has OMEMO devices, the file is encrypted before it leaves the
+host: AES-256-GCM with a fresh key per file, the ciphertext uploaded under the
+original filename and content type, and only an `aesgcm://…#iv||key` link
+(XEP-0454) sent, inside an encrypted stanza. A caption travels as its own
+encrypted message so the link stays a bare URL that clients auto-detect. A file
+that cannot be encrypted is withheld rather than uploaded in the clear —
+including when `omemo.allow_plaintext_fallback` is set, because a plaintext
+`aesgcm://` link hands the key to the server along with the ciphertext.
+
+The plaintext is streamed through a temp file in `TMPDIR` while it is encrypted,
+so sending a large video needs free disk space equal to the file rather than an
+equal amount of RAM.
+
 ### Voice messages (XEP-0447)
 
 Voice messages from Hermes are sent as XEP-0447 Stateless File Sharing (SFS)

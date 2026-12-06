@@ -62,8 +62,8 @@ def _bot():
     bot._plaintext_peers = frozenset()
     sent = []
 
-    async def _send_encrypted_one(chat_id, content):
-        sent.append((chat_id, content))
+    async def _send_encrypted_one(chat_id, content, **kwargs):
+        sent.append((chat_id, content, kwargs))
         return adapter.SendResult(success=True, message_id=f"id{len(sent)}", raw_response=None)
 
     bot._send_encrypted_one = _send_encrypted_one
@@ -80,8 +80,11 @@ async def test_file_goes_out_as_an_aesgcm_link_and_only_the_ciphertext_is_upload
 
     assert result.success
     assert len(sent) == 1
-    chat_id, link = sent[0]
+    chat_id, link, kwargs = sent[0]
     assert chat_id == "user@example.org"
+    assert kwargs.get("allow_plaintext_fallback") is False, (
+        "the link must never fall back to a plaintext send — it carries the key"
+    )
     assert link.startswith("aesgcm://upload.example.org/u/photo.jpg#")
     fragment = link.split("#", 1)[1]
     # XEP-0454 §"The AESGCM URI scheme": 12-byte IV + 32-byte key as hex.
@@ -111,7 +114,7 @@ async def test_caption_is_sent_as_its_own_encrypted_message(tmp_path):
     )
 
     assert result.success
-    assert [content for _, content in sent][0] == "смотри фото"
+    assert [content for _, content, _ in sent][0] == "смотри фото"
     link = sent[1][1]
     # The link must be the whole body: clients only auto-detect it alone.
     assert link.startswith("aesgcm://")
@@ -149,7 +152,7 @@ async def test_encryption_failure_fails_closed_and_is_final(tmp_path):
     bot, _, sent = _bot()
     warned = []
 
-    async def boom(chat_id, content):
+    async def boom(chat_id, content, **kwargs):
         raise adapter.OmemoEncryptionError("no eligible devices")
 
     async def warn(chat_id):

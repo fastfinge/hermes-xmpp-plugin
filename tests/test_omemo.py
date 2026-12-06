@@ -434,6 +434,38 @@ async def test_send_encrypted_one_raises_when_no_ciphertext(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_attachment_never_takes_the_plaintext_fallback(monkeypatch):
+    """A file link sent in the clear hands the server the key along with the bytes.
+
+    ``omemo.allow_plaintext_fallback`` is a deliberate opt-in for text, but an
+    ``aesgcm://`` link is not text: falling back means uploading ciphertext and
+    then announcing the decryption key in the clear.
+    """
+    monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
+    a = _omemo_adapter(omemo={"allow_plaintext_fallback": True})
+    plugin = MagicMock()
+
+    async def no_ciphertext(stanza, recipients):
+        return None, {}
+
+    plugin.encrypt_message = no_ciphertext
+    plugin.refresh_device_lists = AsyncMock()
+    a.client = _FakeClient(encrypt=plugin)
+
+    with pytest.raises(adapter.OmemoEncryptionError):
+        await a._send_encrypted_one(
+            "user@example.org",
+            "aesgcm://upload.example.org/f/photo.jpg#00112233",
+            allow_plaintext_fallback=False,
+        )
+    assert a.client.plain_bodies == []
+
+    # The opt-in still applies to ordinary text, so this is not a blanket ban.
+    await a._send_encrypted_one("user@example.org", "hello")
+    assert a.client.plain_bodies == ["hello"]
+
+
+@pytest.mark.asyncio
 async def test_edit_is_withheld_when_encryption_fails(monkeypatch):
     monkeypatch.setattr(adapter, "SLIXMPP_OMEMO_AVAILABLE", True)
     a = _omemo_adapter()
