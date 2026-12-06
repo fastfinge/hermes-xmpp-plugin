@@ -2635,34 +2635,44 @@ class XmppAdapter(BasePlatformAdapter):
         keeps the original filename and content type — clients classify the
         link by its extension, and a ``.enc`` name makes them treat a picture
         as an opaque document.
+
+        The plaintext is encrypted into a temp file a chunk at a time (see
+        :func:`_encrypt_file_to_temp`), so ``send_video`` with a 2 GB file costs
+        one chunk of RAM rather than two copies of the file.
         """
         if self.client is None:
             return SendResult(success=False, error="xmpp not connected", retryable=True)
         content_type = _guess_content_type(path)
+        tmp_path: Optional[str] = None
         try:
-            from io import BytesIO
             from urllib.parse import urlsplit, urlunsplit
 
-            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-            raw = Path(path).read_bytes()
             key = os.urandom(32)
             iv = os.urandom(12)
-            blob = AESGCM(key).encrypt(iv, raw, None)
+            # Encrypt to disk, not to memory: send_video can hand us a file far
+            # larger than the gateway's RAM budget.
+            tmp_path, plaintext_size = _encrypt_file_to_temp(Path(path), key, iv)
             filename = Path(path).name
             upload = self.client["xep_0363"].upload_file
-            stream = BytesIO(blob)
-            try:
-                url = await upload(
-                    filename=filename,
-                    input_file=stream,
-                    content_type=content_type or "application/octet-stream",
-                )
-            except TypeError:
-                url = await upload(filename=filename, input_file=stream)
+            with open(tmp_path, "rb") as stream:
+                try:
+                    url = await upload(
+                        filename=filename,
+                        input_file=stream,
+                        content_type=content_type or "application/octet-stream",
+                    )
+                except TypeError:
+                    stream.seek(0)
+                    url = await upload(filename=filename, input_file=stream)
         except Exception as exc:
             logger.exception("xmpp: encrypted upload failed")
             return SendResult(success=False, error=str(exc), retryable=True)
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    logger.debug("xmpp: could not remove temp ciphertext %s", tmp_path)
 
         parts = urlsplit(url)
         link = (
@@ -2697,7 +2707,7 @@ class XmppAdapter(BasePlatformAdapter):
         if result.success:
             logger.info(
                 "xmpp: %s sent to %s OMEMO-encrypted (XEP-0454, %d bytes plaintext)",
-                Path(path).name, chat_id, len(raw),
+                Path(path).name, chat_id, plaintext_size,
             )
         return result
 
@@ -3100,6 +3110,50 @@ def _guess_content_type(path: str) -> Optional[str]:
     """mimetypes first; the voice table when the system has no mime.types (Python < 3.14 then
     does not know even .ogg, and the upload would go out without a content type)."""
     return mimetypes.guess_type(path)[0] or _VOICE_EXT_MIME.get(os.path.splitext(path)[1].lower())
+
+
+# XEP-0454 payloads are encrypted on disk before upload: a 2 GB video must not
+# need 2 GB of RAM in the gateway process, so the plaintext is read and the
+# ciphertext written a chunk at a time.
+_ENCRYPT_CHUNK = 1 << 20  # 1 MiB
+_ENCRYPT_TMP_PREFIX = "xmpp-attachment-"
+
+
+def _encrypt_file_to_temp(path: Path, key: bytes, iv: bytes) -> tuple[str, int]:
+    """AES-256-GCM ``path`` into a temp file; return ``(temp_path, plaintext_size)``.
+
+    The bytes written are ``ciphertext || tag``, byte-identical to
+    ``AESGCM(key).encrypt(iv, plaintext, None)`` — the layout XEP-0454 receivers
+    expect. Streaming keeps peak memory at one chunk instead of the whole file;
+    the caller deletes the temp file once the upload has finished with it.
+    """
+    import tempfile
+
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    encryptor = Cipher(algorithms.AES(key), modes.GCM(iv)).encryptor()
+    size = 0
+    handle = tempfile.NamedTemporaryFile(
+        prefix=_ENCRYPT_TMP_PREFIX, suffix=".enc", delete=False
+    )
+    try:
+        with handle, open(path, "rb") as source:
+            while True:
+                chunk = source.read(_ENCRYPT_CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                handle.write(encryptor.update(chunk))
+            handle.write(encryptor.finalize())
+            handle.write(encryptor.tag)
+    except BaseException:
+        # Never leave a half-written ciphertext behind on a failed encrypt.
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+    return handle.name, size
 
 
 @dataclass(frozen=True)

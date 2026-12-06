@@ -21,7 +21,8 @@ All notable changes to this project will be documented in this file.
   encrypted message so the link stays a bare URL that clients auto-detect.
   Upload failures are reported as a failed `SendResult` rather than silently
   dropping the attachment, and an attachment that cannot be encrypted fails
-  closed like a message does.
+  closed like a message does. The plaintext is encrypted a chunk at a time into
+  a temp file, so a large video costs one chunk of RAM instead of its own size.
 - **Files sent with `send_document` / `send_image_file` / `send_video` arrive as
   real attachments instead of plain text links.** The generic upload path
   (XEP-0363) sent a message whose only payload was the URL in `<body>`;

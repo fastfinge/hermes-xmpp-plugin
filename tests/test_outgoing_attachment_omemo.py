@@ -5,6 +5,10 @@ a plain https URL: the bytes are AES-256-GCM encrypted locally, the ciphertext
 goes to the upload service, and only an ``aesgcm://…#iv||key`` link is sent —
 inside an OMEMO-encrypted stanza.
 """
+import glob
+import os
+import tempfile
+
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -12,6 +16,14 @@ from test_voice_notes import adapter
 
 URL = "https://upload.example.org/u/photo.jpg"
 JPEG = b"\xff\xd8\xff\xe0" + b"synthetic jpeg fixture, not a real image" * 10
+
+
+def _leftover_ciphertexts():
+    """Temp ciphertexts the send left behind (it must leave none)."""
+    pattern = os.path.join(
+        tempfile.gettempdir(), adapter._ENCRYPT_TMP_PREFIX + "*"
+    )
+    return glob.glob(pattern)
 
 
 class _Upload:
@@ -22,8 +34,16 @@ class _Upload:
 
     async def __call__(self, **kwargs):
         self.kw = kwargs
+        # The real slixmpp plugin seeks to the end to size the slot, so read the
+        # whole stream and put it back rather than assuming position 0.
         stream = kwargs.get("input_file")
-        self.payload = stream.getvalue() if hasattr(stream, "getvalue") else b""
+        if stream is None:
+            self.payload = b""
+        else:
+            pos = stream.tell()
+            stream.seek(0)
+            self.payload = stream.read()
+            stream.seek(pos)
         return self.url
 
 
@@ -145,3 +165,53 @@ async def test_encryption_failure_fails_closed_and_is_final(tmp_path):
     assert bot._send_retry_is_final(result), "host would retry and re-send plaintext"
     assert warned == ["user@example.org"]
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_large_file_is_streamed_and_still_one_valid_aesgcm_blob(tmp_path, monkeypatch):
+    """A multi-chunk file is encrypted through disk, not RAM, and stays wire-compatible.
+
+    ``send_video`` can hand over a file far bigger than the gateway's RAM budget,
+    so the plaintext is read and the ciphertext written a chunk at a time. The
+    bytes on the wire must still be exactly ``AESGCM.encrypt()``'s output —
+    ciphertext followed by the 16-byte tag — or every receiver fails to decrypt.
+    """
+    size = 2 * adapter._ENCRYPT_CHUNK + 4096  # several chunks, ragged tail
+    data = bytes(range(256)) * (size // 256) + b"tail"
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(data)
+    bot, upload, sent = _bot()
+
+    # Prove nothing reads the whole file: the old implementation did exactly this.
+    def _no_full_read(self):
+        raise AssertionError(f"read_bytes() on {self} — file was not streamed")
+
+    monkeypatch.setattr(type(path), "read_bytes", _no_full_read)
+
+    result = await bot._upload_and_send_encrypted("user@example.org", str(path), None)
+
+    assert result.success
+    assert upload.payload is not None and upload.kw is not None
+    fetch_url, iv, key = adapter._parse_aesgcm_url(sent[0][1])
+    assert upload.payload == AESGCM(key).encrypt(iv, data, None)
+    assert AESGCM(key).decrypt(iv, upload.payload, None) == data
+    assert upload.kw["content_type"] == "video/mp4"
+    assert fetch_url == URL
+    assert _leftover_ciphertexts() == [], "temp ciphertext left on disk"
+
+
+@pytest.mark.asyncio
+async def test_temp_ciphertext_is_removed_when_the_upload_fails(tmp_path):
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(JPEG)
+    bot, _, _ = _bot()
+
+    async def boom(**kwargs):
+        raise RuntimeError("slot request failed")
+
+    bot.client["xep_0363"].upload_file = boom
+
+    result = await bot._upload_and_send_encrypted("user@example.org", str(path), None)
+
+    assert result.success is False
+    assert _leftover_ciphertexts() == [], "failed upload left the ciphertext behind"
