@@ -2541,6 +2541,13 @@ class XmppAdapter(BasePlatformAdapter):
                 retryable=False,
             )
         content_type = _guess_content_type(path)
+        mtype = "groupchat" if self._is_muc(chat_id) else "chat"
+        if self._use_omemo(chat_id, mtype):
+            # OMEMO peers get the XEP-0454 flow instead: encrypt the file, then
+            # send only the aesgcm:// link inside an OMEMO-encrypted stanza.
+            # Uploading plaintext and sending a bare URL would hand both the
+            # file and the conversation to the server operator.
+            return await self._upload_and_send_encrypted(chat_id, path, caption)
         # XEP-0363 upload_file(): `input_file` must be a binary file object
         # (IO[bytes]), never a path string — slixmpp skips its own open()
         # whenever input_file is not None and calls input_file.seek(0, 2)
@@ -2574,7 +2581,6 @@ class XmppAdapter(BasePlatformAdapter):
         # <body> stays as the caption (or the URL when there is none) for
         # clients that understand neither extension.
         body = caption or url
-        mtype = "groupchat" if self._is_muc(chat_id) else "chat"
         try:
             msg = self.client.make_message(mto=chat_id, mtype=mtype)
             msg["body"] = body
@@ -2611,6 +2617,89 @@ class XmppAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=msg_id, raw_response=msg)
         except Exception as exc:
             return SendResult(success=False, error=str(exc), retryable=True)
+
+    async def _upload_and_send_encrypted(
+        self, chat_id: str, path: str, caption: Optional[str]
+    ) -> SendResult:
+        """Send one file to an OMEMO peer (XEP-0454 + OMEMO).
+
+        The bytes are AES-256-GCM encrypted locally with a fresh key, the
+        ciphertext is what lands on the upload service, and only the
+        ``aesgcm://…#iv||key`` link travels — inside an OMEMO-encrypted
+        stanza, so the server sees neither the file nor the conversation.
+
+        XEP-0454 fixes the wire format exactly: a 32-byte key and a **12-byte**
+        IV, concatenated IV-first as 24+64 hex characters (88 total). A
+        16-byte IV would make every receiving client split the fragment at the
+        wrong offset and fail with "could not decrypt the file". The upload
+        keeps the original filename and content type — clients classify the
+        link by its extension, and a ``.enc`` name makes them treat a picture
+        as an opaque document.
+        """
+        if self.client is None:
+            return SendResult(success=False, error="xmpp not connected", retryable=True)
+        content_type = _guess_content_type(path)
+        try:
+            from io import BytesIO
+            from urllib.parse import urlsplit, urlunsplit
+
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+            raw = Path(path).read_bytes()
+            key = os.urandom(32)
+            iv = os.urandom(12)
+            blob = AESGCM(key).encrypt(iv, raw, None)
+            filename = Path(path).name
+            upload = self.client["xep_0363"].upload_file
+            stream = BytesIO(blob)
+            try:
+                url = await upload(
+                    filename=filename,
+                    input_file=stream,
+                    content_type=content_type or "application/octet-stream",
+                )
+            except TypeError:
+                url = await upload(filename=filename, input_file=stream)
+        except Exception as exc:
+            logger.exception("xmpp: encrypted upload failed")
+            return SendResult(success=False, error=str(exc), retryable=True)
+
+        parts = urlsplit(url)
+        link = (
+            urlunsplit(("aesgcm", parts.netloc, parts.path, parts.query, ""))
+            + "#"
+            + (iv + key).hex()
+        )
+
+        try:
+            if caption:
+                # A separate message: receiving clients only auto-detect the link
+                # when the body is exactly the aesgcm:// URL.
+                caption_result = await self._send_encrypted_one(chat_id, caption)
+                if not caption_result.success:
+                    return caption_result
+            result = await self._send_encrypted_one(chat_id, link)
+        except OmemoEncryptionError as exc:
+            # Same fail-closed contract as a text message (see send()): report the
+            # failure as final so the host neither retries nor re-sends the file
+            # as a plain https link, tell the chat a file was withheld, and never
+            # fall back to an unencrypted upload — uploading plaintext is exactly
+            # what this path exists to prevent.
+            logger.error(
+                "OMEMO: encryption failed for %s (%s); attachment NOT sent", chat_id, exc
+            )
+            await self._warn_omemo_failure(chat_id)
+            return self._omemo_failure_result(chat_id, exc, action="attachment")
+        except Exception as exc:
+            logger.exception("xmpp: encrypted attachment send failed")
+            return SendResult(success=False, error=str(exc), retryable=True)
+
+        if result.success:
+            logger.info(
+                "xmpp: %s sent to %s OMEMO-encrypted (XEP-0454, %d bytes plaintext)",
+                Path(path).name, chat_id, len(raw),
+            )
+        return result
 
     # -----------------------------------------------------------------
     # Lifecycle hooks (reactions)
@@ -2820,6 +2909,10 @@ class XmppAdapter(BasePlatformAdapter):
         # attachment silently never sends.
         if self.client is None or not getattr(self, "_running", True):
             return SendResult(success=False, error="xmpp not connected", retryable=True)
+        if self._use_omemo(chat_id, "chat"):
+            # Voice notes to OMEMO peers go out encrypted too (XEP-0454),
+            # exactly like any other attachment.
+            return await self._upload_and_send_encrypted(chat_id, audio_path, None)
         if "xep_0447" not in self._registered_plugins or "xep_0363" not in self._registered_plugins:
             return await self._upload_and_send(chat_id, audio_path, caption=None)
 

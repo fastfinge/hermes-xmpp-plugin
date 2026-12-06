@@ -2,10 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] — attachments are attachments
+## [Unreleased] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed
 
+- **Files and voice notes sent to a contact with OMEMO devices are now encrypted
+  end to end instead of being uploaded in the clear.** `send_document`,
+  `send_image_file`, `send_video` and `send_voice` uploaded the plaintext file
+  and announced it with a bare `https://` URL in the message body, so the
+  upload service (and anyone holding the link) could read every attachment even
+  though the conversation itself was encrypted. For peers that `_use_omemo()`
+  accepts, the bytes are now AES-256-GCM encrypted locally with a fresh key, the
+  ciphertext is uploaded under the original filename and content type, and only
+  an `aesgcm://…#iv||key` link (XEP-0454) is sent — inside an OMEMO-encrypted
+  stanza. The XEP's exact fragment layout is used (12-byte IV followed by the
+  32-byte key, 88 hex characters; a 16-byte IV makes receivers split the key at
+  the wrong offset and fail to decrypt), and a caption travels as its own
+  encrypted message so the link stays a bare URL that clients auto-detect.
+  Upload failures are reported as a failed `SendResult` rather than silently
+  dropping the attachment, and an attachment that cannot be encrypted fails
+  closed like a message does.
 - **Files sent with `send_document` / `send_image_file` / `send_video` arrive as
   real attachments instead of plain text links.** The generic upload path
   (XEP-0363) sent a message whose only payload was the URL in `<body>`;
