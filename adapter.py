@@ -2573,15 +2573,48 @@ class XmppAdapter(BasePlatformAdapter):
             logger.exception("xmpp: HTTP upload (XEP-0363) failed")
             return SendResult(success=False, error=str(exc), retryable=True)
 
-        body = url if not caption else f"{caption}\n{url}"
+        # XEP-0066 OOB is what Conversations/Snikket, Dino, Gajim and Monal
+        # render as an attachment bubble; a message whose only payload is the
+        # URL in <body> arrives as a plain text link. The voice path already
+        # builds OOB + XEP-0447; keep the generic file path in step with it, so
+        # send_document/send_image_file/send_video stop degrading to links.
+        # <body> stays as the caption (or the URL when there is none) for
+        # clients that understand neither extension.
+        body = caption or url
         try:
-            stanza = self.client.send_message(mto=chat_id, mbody=body, mtype=mtype)
+            msg = self.client.make_message(mto=chat_id, mtype=mtype)
+            msg["body"] = body
+            try:
+                msg["oob"]["url"] = url
+            except Exception:
+                logger.debug("xmpp: OOB element unavailable", exc_info=True)
+            if "xep_0447" in self._registered_plugins:
+                try:
+                    media_type = content_type or "application/octet-stream"
+                    msg.append(
+                        self.client["xep_0447"].get_sfs(
+                            path=Path(path),
+                            uris=[url],
+                            media_type=media_type,
+                            desc=caption or Path(path).name,
+                            disposition=(
+                                "inline"
+                                if media_type.startswith(("image/", "video/"))
+                                else "attachment"
+                            ),
+                        )
+                    )
+                except Exception:
+                    logger.debug(
+                        "xmpp: SFS element failed; sending OOB only", exc_info=True
+                    )
+            msg.send()
             msg_id = None
             try:
-                msg_id = stanza["id"]
+                msg_id = msg["id"]
             except Exception:
                 pass
-            return SendResult(success=True, message_id=msg_id, raw_response=stanza)
+            return SendResult(success=True, message_id=msg_id, raw_response=msg)
         except Exception as exc:
             return SendResult(success=False, error=str(exc), retryable=True)
 
@@ -2639,8 +2672,6 @@ class XmppAdapter(BasePlatformAdapter):
         )
 
         if caption:
-            # A separate message: receiving clients only auto-detect the link
-            # when the body is exactly the aesgcm:// URL.
             caption_result = await self._send_encrypted_one(chat_id, caption)
             if not caption_result.success:
                 return caption_result

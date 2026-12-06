@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] — attachments to OMEMO contacts are encrypted
+## [Unreleased] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed
 
@@ -20,7 +20,17 @@ All notable changes to this project will be documented in this file.
   the wrong offset and fail to decrypt), and a caption travels as its own
   encrypted message so the link stays a bare URL that clients auto-detect.
   Upload failures are reported as a failed `SendResult` rather than silently
-  dropping the attachment.
+  dropping the attachment, and an attachment that cannot be encrypted fails
+  closed like a message does.
+- **Files sent with `send_document` / `send_image_file` / `send_video` arrive as
+  real attachments instead of plain text links.** The generic upload path
+  (XEP-0363) sent a message whose only payload was the URL in `<body>`;
+  Conversations/Snikket, Dino, Gajim and Monal render that as a bare link, so
+  attachments looked broken even though the upload succeeded. The stanza now
+  carries XEP-0066 OOB plus XEP-0447 file-sharing (media type, name, size,
+  disposition `inline` for image/video and `attachment` otherwise) exactly like
+  the voice path, with the caption — or the URL when there is no caption — kept
+  in `<body>` for clients that understand neither extension.
 
 ## [0.6.5] — OMEMO fails closed
 
