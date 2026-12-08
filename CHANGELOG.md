@@ -59,6 +59,13 @@ only the classifiers.
   cover the code text only, and the pattern's lookarounds keep triple-backtick
   fences from being parsed as inline code.
 
+- **Emphasis spans covered the `**`/`__` delimiters, same as the backticks did.**
+  `**текст**` produced a span over the whole `**текст**`, so the asterisks were
+  styled bold while remaining visible in the body — formatting with no visible
+  effect. The span now covers the emphasized text only; the delimiter width is
+  derived from the match, so a change to the pattern cannot silently desync the
+  offsets.
+
 ## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed

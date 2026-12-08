@@ -32,8 +32,10 @@ def test_each_match_produces_exactly_one_span_with_one_child():
     assert len(spans) == 2, "a span must be emitted once, not twice"
 
     emphasis, code = spans
-    # "жирный " is 7 characters, "**текст**" spans 7..16.
-    assert (emphasis.get("start"), emphasis.get("end")) == ("7", "16")
+    # "жирный " is 7 characters, so "**текст**" spans 7..16 and the text it
+    # emphasizes is 9..14 — the span excludes the asterisks, which stay in the
+    # body and must not be styled.
+    assert (emphasis.get("start"), emphasis.get("end")) == ("9", "14")
     # Exactly one child: the element constructor already attaches it to the
     # span, appending its .xml again puts a second, empty one next to it.
     assert len(emphasis.findall(NS + "emphasis")) == 1
@@ -72,3 +74,27 @@ def test_fenced_block_is_one_block_code_and_no_inline_code_inside_it():
 
 def test_plain_text_produces_no_markup_element():
     assert _markup("просто текст без разметки") is None
+
+
+def test_emphasis_span_covers_the_text_but_not_the_delimiters():
+    body = "жирный **текст** и код `x=1`"
+    root = _wire(body)
+    emphasis = root.findall(NS + "span")[0]
+
+    start, end = int(emphasis.get("start")), int(emphasis.get("end"))
+    assert body[start:end] == "текст", "the ** must stay outside the span"
+    assert body[start - 2:start] == "**" and body[end:end + 2] == "**"
+
+
+def test_underscore_emphasis_uses_the_same_rule():
+    body = "__bold__ plus **strong**"
+    root = _wire(body)
+    spans = root.findall(NS + "span")
+    assert len(spans) == 2
+
+    for span, text, delim in zip(spans, ("bold", "strong"), ("__", "**")):
+        start, end = int(span.get("start")), int(span.get("end"))
+        assert body[start:end] == text
+        assert body[start - 2:start] == delim and body[end:end + 2] == delim
+        assert len(span.findall(NS + "emphasis")) == 1
+

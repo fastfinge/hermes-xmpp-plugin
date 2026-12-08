@@ -2452,9 +2452,14 @@ class XmppAdapter(BasePlatformAdapter):
         spans: List[Any] = []
         import re
         for m in re.finditer(r'\*\*(.+?)\*\*|__(.+?)__', body, re.DOTALL):
+            # Span only the emphasized text: a span that also covers the
+            # delimiters styles the `**`/`__` themselves while they stay
+            # visible in the body, so the formatting appears to do nothing.
+            inner = m.group(1) if m.group(1) is not None else m.group(2)
+            delim = (m.end() - m.start() - len(inner)) // 2
             span = Span(parent=markup)
-            span["start"] = m.start()
-            span["end"] = m.end()
+            span["start"] = m.start() + delim
+            span["end"] = m.end() - delim
             EmphasisType(parent=span)
             spans.append(span)
         for m in re.finditer(r'(?<!`)(`{1,2})([^`]+)\1(?!`)', body, re.DOTALL):
