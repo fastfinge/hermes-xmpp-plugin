@@ -1856,6 +1856,40 @@ class XmppAdapter(BasePlatformAdapter):
                     return
 
             # Also cover disabled STT, captions, and unrecognized encrypted files.
+            # Also cover disabled STT, captions, and unrecognized encrypted files.
+            # Also cover disabled STT, captions, and unrecognized encrypted files.
+            media: Optional[_VoiceAttachment] = None
+            try:
+                media = _extract_media_attachment(stanza_to_dispatch, body)
+            except Exception:
+                logger.debug("xmpp: attachment detection failed")
+                media = None
+            if media is not None:
+                # Only reached after the authorization above, so an unknown
+                # sender can never make us fetch a URL. OMEMO-encrypted
+                # attachments arrive as a bare aesgcm:// link inside the
+                # decrypted body; this is the path that used to drop them.
+                cached = await self._cache_media_attachment(media, from_bare)
+                if cached is not None:
+                    media_event = MessageEvent(
+                        text="",
+                        message_type=(
+                            MessageType.PHOTO if cached.kind == "image"
+                            else MessageType.VIDEO if cached.kind == "video"
+                            else MessageType.DOCUMENT
+                        ),
+                        source=source,
+                        raw_message=stanza_to_dispatch,
+                        message_id=stanza.get("id") or None,
+                        reply_to_message_id=reply_to_message_id,
+                        reply_to_text=reply_to_text,
+                    )
+                    media_event.media_urls = [cached.path]
+                    media_event.media_types = [cached.media_type or media.mime]
+                    await self.handle_message(media_event)
+                    return
+                if media.encrypted:
+                    return  # a key-bearing URL must never reach the LLM
             if "aesgcm://" in body.lower():
                 return
             event = MessageEvent(
@@ -1873,6 +1907,79 @@ class XmppAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("xmpp: error handling inbound stanza")
 
+    async def _fetch_attachment(self, att: "_VoiceAttachment", sender: str) -> Optional[bytes]:
+        """Download one inbound attachment, decrypting ``aesgcm://`` payloads.
+
+        Shared by the voice and media paths: same trusted-host policy, same
+        Hermes SSRF checks, same inbound size cap. Returns None on any failure
+        so the caller degrades instead of raising.
+        """
+        from urllib.parse import urlsplit
+
+        try:
+            fetch_url, iv, key = att.url, b"", b""
+            if att.encrypted:
+                fetch_url, iv, key = _parse_aesgcm_url(att.url)
+            host = (urlsplit(fetch_url).hostname or "").lower()
+            trusted = _host_is_trusted(host, self._voice_trusted_hosts)
+            try:
+                data = await _fetch_voice_bytes(fetch_url, trusted=trusted)
+            except _UntrustedHostBlocked:
+                logger.warning(
+                    "xmpp: attachment from %s not fetched: Hermes' URL-safety policy refused "
+                    "upload host %r (private, LAN or tailnet address?). If it is your own "
+                    "upload service, add it to voice_trusted_hosts / XMPP_VOICE_TRUSTED_HOSTS.",
+                    sender, host,
+                )
+                return None
+            if att.encrypted:
+                data = _aesgcm_decrypt(data, iv, key)
+            return data
+        except ImportError as exc:
+            logger.warning("xmpp: attachment helper unavailable (%s)", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("xmpp: could not fetch attachment (%s)", type(exc).__name__)
+        return None
+
+    async def _cache_media_attachment(
+        self, att: "_VoiceAttachment", sender: str
+    ) -> Optional[Any]:
+        """Download and cache an inbound image/video/document.
+
+        Returns Hermes' ``CachedMedia`` (path, media_type, kind, name) or None.
+        ``cache_media_bytes_async`` re-derives the extension from the MIME type
+        and keeps the file in the profile's image/document cache, which is the
+        same place the agent's file tools already look.
+        """
+        data = await self._fetch_attachment(att, sender)
+        if data is None:
+            return None
+        kind = (
+            "image" if att.mime.startswith("image/")
+            else "video" if att.mime.startswith("video/")
+            else "document"
+        )
+        try:
+            from gateway.platforms.base import cache_media_bytes_async
+
+            cached = await cache_media_bytes_async(
+                data,
+                filename=f"xmpp-{(sender.split('@')[0] or 'peer')}{att.ext}",
+                mime_type=att.mime,
+                default_kind=kind,
+            )
+        except Exception as exc:
+            logger.warning("xmpp: could not cache attachment (%s)", type(exc).__name__)
+            return None
+        if cached is None:
+            return None
+        logger.info(
+            "xmpp: %s from %s cached (%d bytes, %s%s) -> %s",
+            kind, sender, len(data), att.mime,
+            ", OMEMO" if att.encrypted else "", cached.path,
+        )
+        return cached
+
     async def _cache_voice_attachment(self, voice: "_VoiceAttachment", sender: str) -> Optional[str]:
         """Download *voice* into Hermes' audio cache; return the local path or None.
 
@@ -1882,43 +1989,20 @@ class XmppAdapter(BasePlatformAdapter):
         cap, the cloud-metadata floor and core's container sniffing apply.
         Never raises: on failure the caller falls back to plain text.
         """
-        from urllib.parse import urlsplit
-
+        data = await self._fetch_attachment(voice, sender)
+        if data is None:
+            return None
         try:
-            fetch_url, iv, key = voice.url, b"", b""
-            if voice.encrypted:
-                fetch_url, iv, key = _parse_aesgcm_url(voice.url)
-            host = (urlsplit(fetch_url).hostname or "").lower()
-            trusted = _host_is_trusted(host, self._voice_trusted_hosts)
-            try:
-                data = await _fetch_voice_bytes(fetch_url, trusted=trusted)
-            except _UntrustedHostBlocked:
-                logger.warning(
-                    "xmpp: voice note from %s not fetched: Hermes' URL-safety policy refused "
-                    "upload host %r (private, LAN or tailnet address?). If it is your own "
-                    "upload service, add it to voice_trusted_hosts / XMPP_VOICE_TRUSTED_HOSTS.",
-                    sender, host,
-                )
-                return None
-            if voice.encrypted:
-                data = _aesgcm_decrypt(data, iv, key)
             path = await _cache_audio_bytes(data, voice.ext)
-            logger.info(
-                "xmpp: voice note from %s cached for STT (%d bytes, %s%s%s)",
-                sender, len(data), voice.mime,
-                ", OMEMO" if voice.encrypted else "",
-                ", trusted host" if trusted else "",
-            )
-            return path
-        except ImportError as exc:
-            logger.warning(
-                "xmpp: voice helper unavailable (%s)", type(exc).__name__,
-            )
         except Exception as exc:
-            logger.warning(
-                "xmpp: could not fetch voice note (%s)", type(exc).__name__,
-            )
-        return None
+            logger.warning("xmpp: could not cache voice note (%s)", type(exc).__name__)
+            return None
+        logger.info(
+            "xmpp: voice note from %s cached for STT (%d bytes, %s%s)",
+            sender, len(data), voice.mime,
+            ", OMEMO" if voice.encrypted else "",
+        )
+        return path
 
     def _handle_form_submission(
         self,
@@ -3203,7 +3287,75 @@ def _classify_audio(url: str, declared_mime: str = "") -> Optional[_VoiceAttachm
     return _VoiceAttachment(url=url, mime=mime, ext=ext, encrypted=(scheme == "aesgcm"))
 
 
-def _extract_voice_attachment(stanza: Any, body: str) -> Optional[_VoiceAttachment]:
+# Extensions an inbound, authorized attachment may be accepted by, when the
+# sender's client declared no media-type (OMEMO payloads always do not).
+_MEDIA_EXT_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".tiff": "image/tiff", ".svg": "image/svg+xml",
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".3gp": "video/3gpp", ".avi": "video/x-msvideo",
+    ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
+    ".csv": "text/csv", ".json": "application/json", ".xml": "application/xml",
+    ".yaml": "application/yaml", ".yml": "application/yaml",
+    ".zip": "application/zip", ".tar": "application/x-tar",
+    ".gz": "application/gzip", ".7z": "application/x-7z-compressed",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".epub": "application/epub+zip", ".patch": "text/x-patch",
+    ".diff": "text/x-patch", ".log": "text/plain",
+    ".html": "text/html", ".htm": "text/html",
+}
+
+
+def _classify_media(url: str, declared_mime: str = "") -> Optional[_VoiceAttachment]:
+    """Return an attachment descriptor when *url* is image/video/document.
+
+    Audio is deliberately rejected: the STT path handles it, and this one must
+    never fetch the same file twice. A ``aesgcm://`` link carries no declared
+    type (the media-type travels inside the encrypted payload, if at all), so
+    for those an unknown type degrades to ``application/octet-stream`` and is
+    cached as a document — the sender is an authorized contact by the time we
+    get here.
+    """
+    url = (url or "").strip()
+    scheme = url.split(":", 1)[0].lower() if ":" in url else ""
+    if scheme not in ("https", "aesgcm"):
+        return None  # plain http and odd schemes are never auto-fetched
+    mime = (declared_mime or "").split(";", 1)[0].strip().lower()
+    ext = _url_path_ext(url)
+    if mime.startswith("audio/"):
+        return None
+    if mime:
+        if not (mime.startswith(("image/", "video/", "text/", "application/"))):
+            return None  # e.g. message/* — not something we cache as a file
+        if ext not in _MEDIA_EXT_MIME:
+            guessed = mimetypes.guess_extension(mime) or ""
+            ext = guessed if guessed in _MEDIA_EXT_MIME else ""
+    elif ext in _MEDIA_EXT_MIME:
+        mime = _MEDIA_EXT_MIME[ext]
+    elif scheme == "aesgcm":
+        # Clients that encrypt the upload usually keep the original name and
+        # append ".enc", so the media kind is still recoverable from the path.
+        try:
+            from urllib.parse import urlsplit
+
+            inner = Path(urlsplit(url).path).with_suffix("").suffix.lower()
+        except Exception:
+            inner = ""
+        if inner in _MEDIA_EXT_MIME:
+            ext, mime = inner, _MEDIA_EXT_MIME[inner]
+        else:
+            mime = "application/octet-stream"
+    else:
+        return None  # untyped plain URL: leave it as text, as before
+    if not ext:
+        ext = ".bin"
+    return _VoiceAttachment(url=url, mime=mime, ext=ext, encrypted=(scheme == "aesgcm"))
+
+
+def _extract_single_attachment(stanza: Any, body: str) -> Optional[tuple]:
     """Detect a message that is exactly ONE audio attachment and no text.
 
     Recognised carriers:
@@ -3251,7 +3403,24 @@ def _extract_voice_attachment(stanza: Any, body: str) -> Optional[_VoiceAttachme
     url, declared = next(iter(by_url.items()))
     if body_s and body_s != url:
         return None  # has a caption / real text → not a bare voice note
-    return _classify_audio(url, declared)
+    return (url, declared)
+
+
+def _extract_voice_attachment(stanza: Any, body: str) -> Optional["_VoiceAttachment"]:
+    """The single attachment of *stanza* when it is audio, else None."""
+    pair = _extract_single_attachment(stanza, body)
+    return _classify_audio(pair[0], pair[1]) if pair else None
+
+
+def _extract_media_attachment(stanza: Any, body: str) -> Optional["_VoiceAttachment"]:
+    """The single attachment of *stanza* when it is image/video/document.
+
+    Same carriers as the voice path (XEP-0066 OOB, XEP-0447 SFS, and the bare
+    ``aesgcm://`` link an OMEMO-encrypted payload carries). Audio is left to
+    the STT path so the two never both fire.
+    """
+    pair = _extract_single_attachment(stanza, body)
+    return _classify_media(pair[0], pair[1]) if pair else None
 
 
 def _parse_aesgcm_url(url: str) -> tuple:
