@@ -1790,7 +1790,21 @@ class XmppAdapter(BasePlatformAdapter):
                     logger.debug("xmpp: voice attachment detection failed")
                     voice = None
 
-            if not body and voice is None:
+            # ----------------------------------------------------------------
+            # Inbound media attachment (image, video, document)
+            # ----------------------------------------------------------------
+            # An SFS upload can carry no body at all, so this is detected
+            # before the empty-body guard exactly like the voice path. Audio is
+            # left to the STT path above; the two never both fire.
+            media: Optional[_VoiceAttachment] = None
+            if voice is None:
+                try:
+                    media = _extract_media_attachment(stanza_to_dispatch, body)
+                except Exception:
+                    logger.debug("xmpp: media attachment detection failed")
+                    media = None
+
+            if not body and voice is None and media is None:
                 return
 
             source = self.build_source(
@@ -1855,20 +1869,12 @@ class XmppAdapter(BasePlatformAdapter):
                 if voice.encrypted:
                     return
 
-            # Also cover disabled STT, captions, and unrecognized encrypted files.
-            # Also cover disabled STT, captions, and unrecognized encrypted files.
-            # Also cover disabled STT, captions, and unrecognized encrypted files.
-            media: Optional[_VoiceAttachment] = None
-            try:
-                media = _extract_media_attachment(stanza_to_dispatch, body)
-            except Exception:
-                logger.debug("xmpp: attachment detection failed")
-                media = None
             if media is not None:
-                # Only reached after the authorization above, so an unknown
-                # sender can never make us fetch a URL. OMEMO-encrypted
-                # attachments arrive as a bare aesgcm:// link inside the
-                # decrypted body; this is the path that used to drop them.
+                # Detected above, before the empty-body guard; downloaded only
+                # here, after authorization, so an unknown sender can never make
+                # us fetch a URL. OMEMO-encrypted attachments arrive as a bare
+                # aesgcm:// link inside the decrypted body; this is the path
+                # that used to drop them.
                 cached = await self._cache_media_attachment(media, from_bare)
                 if cached is not None:
                     media_event = MessageEvent(
@@ -3356,19 +3362,22 @@ def _classify_media(url: str, declared_mime: str = "") -> Optional[_VoiceAttachm
 
 
 def _extract_single_attachment(stanza: Any, body: str) -> Optional[tuple]:
-    """Detect a message that is exactly ONE audio attachment and no text.
+    """Detect a message that is exactly ONE attachment and no text.
 
     Recognised carriers:
       * XEP-0066 OOB ``<x xmlns='jabber:x:oob'><url>`` (Conversations, Dino,
         Gajim, Monal for unencrypted uploads);
-      * XEP-0447 SFS ``<file-sharing>`` with an ``audio/*`` media-type;
+      * XEP-0447 SFS ``<file-sharing>`` with its declared media-type;
       * an OMEMO-decrypted body that is a single ``aesgcm://`` link
         (XEP-0454 — encrypted payloads carry no OOB element).
 
+    Returns ``(url, declared_mime)``; the callers' classifiers decide whether
+    audio (the STT path) or image/video/document (the media path) owns it.
+
     "No text" means the body is empty or is just the attachment URL (the
-    fallback body clients put next to OOB/SFS). A captioned file, several
-    attachments, or a non-audio attachment returns None so the message
-    takes the normal text path unchanged.
+    fallback body clients put next to OOB/SFS). A captioned file or several
+    attachments returns None so the message takes the normal text path
+    unchanged.
     """
     body_s = (body or "").strip()
     xml = getattr(stanza, "xml", None)

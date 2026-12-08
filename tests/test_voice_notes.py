@@ -69,7 +69,10 @@ async def _capture(self, event):
 
 gw_base = sys.modules["gateway.platforms.base"]
 gw_base.MessageEvent = _FakeMessageEvent
-gw_base.MessageType = type("MessageType", (), {"TEXT": "text", "VOICE": "voice", "AUDIO": "audio"})
+gw_base.MessageType = type("MessageType", (), {
+    "TEXT": "text", "VOICE": "voice", "AUDIO": "audio",
+    "PHOTO": "photo", "VIDEO": "video", "DOCUMENT": "document",
+})
 gw_base.ProcessingOutcome = type("ProcessingOutcome", (), {"SUCCESS": 0, "FAILURE": 1, "CANCELLED": 2})
 gw_base.SendResult = type("SendResult", (), {"__init__": lambda s, **kw: s.__dict__.update(kw) or None})
 gw_base.BasePlatformAdapter = type("BasePlatformAdapter", (), {

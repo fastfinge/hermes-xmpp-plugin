@@ -7,12 +7,19 @@ identically shaped to the adapter: one attachment and no text. The voice path
 owns audio; everything else must reach the agent as a real attachment instead of
 being dropped.
 """
+import asyncio
 import os
+import sys
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from slixmpp.xmlstream import ET
 
-from test_voice_notes import adapter
+# ``core`` and ``xmpp`` are fixtures defined in test_voice_notes; importing them
+# makes them visible here, and ``captured``/``msg``/``body``/``sfs`` are that
+# file's end-to-end harness.
+from test_voice_notes import (  # noqa: F401
+    adapter, body, captured, core, msg, sfs, xmpp,
+)
 
 
 class _Stanza:
@@ -100,3 +107,62 @@ def test_encrypted_body_decrypts_with_the_fragment_key():
     assert fetch_url.startswith("https://upload.example.org/u/photo.jpg.enc")
     assert (len(iv2), len(key2)) == (12, 32)
     assert AESGCM(key2).decrypt(iv2, blob, None) == plaintext
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: classification is not the whole path
+# ---------------------------------------------------------------------------
+
+class _CachedMedia:
+    def __init__(self, path, media_type, kind):
+        self.path, self.media_type, self.kind = path, media_type, kind
+
+
+def _serve_and_stub_cache(monkeypatch, routes, url, payload):
+    """Serve *url* from the fake core client and stub its media cache."""
+    routes[url] = (200, payload)
+    calls = []
+
+    async def _cache(data, *, filename="", mime_type="", default_kind=None):
+        calls.append({"bytes": len(data), "filename": filename,
+                      "mime": mime_type, "kind": default_kind})
+        return _CachedMedia("/hermes/cache/images/x.png", mime_type, default_kind or "document")
+
+    base = sys.modules["gateway.platforms.base"]
+    monkeypatch.setattr(base, "cache_media_bytes_async", _cache, raising=False)
+    return calls
+
+
+def test_sfs_image_without_a_body_reaches_the_agent(core, xmpp, monkeypatch):
+    """An SFS upload carries no body at all, so detection has to happen before
+    the empty-body guard — otherwise the file is dropped on arrival exactly like
+    the OMEMO case this feature was written for."""
+    url = "https://upload.example.org/u/photo.png"
+    calls = _serve_and_stub_cache(
+        monkeypatch, core.routes, url, b"\x89PNG\r\n\x1a\n" + b"themed pixels" * 8
+    )
+    captured.clear()
+    asyncio.run(xmpp._on_message(msg(sfs(url, "image/png"))))
+    assert len(captured) == 1
+    assert captured[0].message_type == adapter.MessageType.PHOTO
+    assert captured[0].media_urls == ["/hermes/cache/images/x.png"]
+    assert calls and calls[0]["mime"] == "image/png"
+
+
+def test_omemo_image_is_decrypted_and_delivered(core, xmpp, monkeypatch):
+    """A picture a contact sends over OMEMO arrives as a bare ``aesgcm://`` body;
+    it must be fetched, decrypted and handed over, not dropped."""
+    iv, key = os.urandom(12), os.urandom(32)
+    plaintext = b"\x89PNG\r\n\x1a\n" + b"pixels" * 9
+    blob = AESGCM(key).encrypt(iv, plaintext, None)
+    url = "https://upload.example.org/u/photo.jpg.enc"
+    calls = _serve_and_stub_cache(monkeypatch, core.routes, url, blob)
+    captured.clear()
+    asyncio.run(
+        xmpp._on_message(msg(body(f"aesgcm://upload.example.org/u/photo.jpg.enc#{(iv + key).hex()}")))
+    )
+    assert len(captured) == 1
+    assert captured[0].message_type == adapter.MessageType.PHOTO
+    # The cache is handed plaintext, never the ciphertext.
+    assert calls and calls[0]["bytes"] == len(plaintext)
+

@@ -23,6 +23,11 @@ All notable changes to this project will be documented in this file.
 `_fetch_attachment()` now holds the shared download/decrypt code for both paths;
 `_cache_voice_attachment()` is a thin wrapper over it.
 
+Attachment detection runs before the empty-body guard, like the voice path does,
+so an SFS upload that carries no `<body>` at all is delivered instead of being
+dropped on arrival; two end-to-end tests now drive `_on_message()` rather than
+only the classifiers.
+
 ## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed
