@@ -28,6 +28,23 @@ so an SFS upload that carries no `<body>` at all is delivered instead of being
 dropped on arrival; two end-to-end tests now drive `_on_message()` rather than
 only the classifiers.
 
+### Fixed
+
+- **`aiohttp` is a floor again, not an exact pin.** `requirements.txt` and the
+  lazy-install spec asked for `aiohttp==3.14.1` while the manifest and every
+  other dependency already expressed a range, so a checkout next to a full
+  Hermes install reported a resolver conflict (`hermes-agent` wants one aiohttp
+  for every plugin) and `uv pip install` could downgrade the gateway's copy.
+  Both now read `aiohttp>=3.14.1,<4`: the CVE floor is unchanged, any patched
+  release satisfies it.
+
+- **`test_incoming_signal_during_turn_fetch_is_not_lost` no longer fails on
+  hosts with many local addresses.** It asserted every trickled candidate
+  reached the media object, but `MAX_CANDIDATES` (16) is a deliberate per-call
+  cap; a host whose ICE gatherer finds 17 addresses (docker bridges, a
+  point-to-point VPN, IPv6) sheds the rest and the test failed on unmodified
+  `main`. It now asserts `min(len(candidates), MAX_CANDIDATES)`.
+
 ## [0.6.6] — attachments are real attachments, encrypted to OMEMO peers
 
 ### Fixed

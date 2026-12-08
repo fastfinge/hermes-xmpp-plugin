@@ -42,8 +42,10 @@ except ImportError:
                 "slixmpp==1.15.0",
                 # CVE-2026-34993 (CookieJar.load deserialization, fixed 3.14.0) +
                 # CVE-2026-54273/54274/54280 (DoS via unbounded pipelining/websocket
-                # frames/unclosed payloads, fixed 3.14.1).
-                "aiohttp==3.14.1",
+                # frames/unclosed payloads, fixed 3.14.1). A floor, not a pin: the
+                # gateway runs one aiohttp for every plugin, and core's own floor
+                # is already above 3.14.1.
+                "aiohttp>=3.14.1,<4",
                 "slixmpp-omemo",
                 "omemo",
             ),
@@ -74,7 +76,7 @@ if not _XMPP_DEPS_OK:
     raise ImportError(
         "hermes-xmpp-plugin: slixmpp is not installed. Install with: "
         "uv pip install -r requirements.txt (from the plugin directory), or: "
-        "uv pip install 'slixmpp==1.15.0' 'aiohttp==3.14.1' slixmpp-omemo omemo"
+        "uv pip install 'slixmpp==1.15.0' 'aiohttp>=3.14.1,<4' slixmpp-omemo omemo"
     )
 
 from slixmpp.clientxmpp import ClientXMPP
@@ -4165,7 +4167,7 @@ def register(ctx) -> None:
         validate_config=validate_config,
         is_connected=is_connected,
         required_env=["XMPP_JID", "XMPP_PASSWORD"],
-        install_hint="Install dependencies with: uv pip install slixmpp==1.15.0 aiohttp==3.14.1",
+        install_hint="Install dependencies with: uv pip install slixmpp==1.15.0 'aiohttp>=3.14.1,<4'",
         env_enablement_fn=_env_enablement,
         apply_yaml_config_fn=_apply_yaml_config,
         cron_deliver_env_var="XMPP_HOME_CHANNEL",
