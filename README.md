@@ -699,6 +699,10 @@ went unanswered, and the call then runs on its own after the job's turn ends.
 
 #### Several agents, one operator
 
+**Optional, and not needed to get started.** One bot account can chat with you, call you and
+receive cron output on its own; this section is only for running several agents that message
+each other. If you want a single bot, stop here and use [Quick start](#quick-start).
+
 Give each agent its own XMPP account and list the other agents under `xmpp.agent_peers` (bare
 JIDs, also `XMPP_AGENT_PEERS`). Rules:
 
