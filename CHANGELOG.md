@@ -2,9 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] — valid XEP-0394 markup
+## [Unreleased]
+
+### Added
+
+- **Images, video and documents sent by a contact are downloaded and handed to
+  the agent as attachments instead of being dropped.** Until now only audio had
+  an inbound path (the STT voice-note flow); any other attachment — XEP-0066
+  OOB, XEP-0447 SFS, or the bare `aesgcm://` link an OMEMO payload carries —
+  ended as text, and the `aesgcm://` case was dropped outright to keep the key
+  out of the transcript. The new media path reuses the voice downloader's
+  guarantees (trusted-host policy, Hermes' SSRF client, the
+  `gateway.max_inbound_media_bytes` cap), decrypts XEP-0454 payloads with the
+  key from the link, and caches the result through `cache_media_bytes_async`, so
+  the agent receives a normal image/video/document attachment. Audio is still
+  owned by the voice path, a captioned message is still plain text, and an
+  encrypted link that cannot be fetched is still withheld rather than handed to
+  the model.
+
+`_fetch_attachment()` now holds the shared download/decrypt code for both paths;
+`_cache_voice_attachment()` is a thin wrapper over it.
+
+Attachment detection runs before the empty-body guard, like the voice path does,
+so an SFS upload that carries no `<body>` at all is delivered instead of being
+dropped on arrival; two end-to-end tests now drive `_on_message()` rather than
+only the classifiers.
 
 ### Fixed
+
+- **`aiohttp` is a floor again, not an exact pin.** `requirements.txt` and the
+  lazy-install spec asked for `aiohttp==3.14.1` while the manifest and every
+  other dependency already expressed a range, so a checkout next to a full
+  Hermes install reported a resolver conflict (`hermes-agent` wants one aiohttp
+  for every plugin) and `uv pip install` could downgrade the gateway's copy.
+  Both now read `aiohttp>=3.14.1,<4`: the CVE floor is unchanged, any patched
+  release satisfies it.
+
+- **`test_incoming_signal_during_turn_fetch_is_not_lost` no longer fails on
+  hosts with many local addresses.** It asserted every trickled candidate
+  reached the media object, but `MAX_CANDIDATES` (16) is a deliberate per-call
+  cap; a host whose ICE gatherer finds 17 addresses (docker bridges, a
+  point-to-point VPN, IPv6) sheds the rest and the test failed on unmodified
+  `main`. It now asserts `min(len(candidates), MAX_CANDIDATES)`.
 
 - **Formatting markup (XEP-0394) was sent twice, with each span carrying its
   child element twice.** `_build_markup()` constructed `EmphasisType(parent=span)`
@@ -13,6 +52,7 @@ All notable changes to this project will be documented in this file.
   that too. Receiving clients got duplicated spans with two identical children,
   which renders as empty or doubled formatting. Each span is now emitted once
   with exactly one child.
+
 - **Inline code spans covered the backtick delimiters.** The span for `` `x=1` ``
   ran from the opening tick to the closing one, so a client that renders markup
   styled the backticks as code while they stayed visible in the text. Offsets now

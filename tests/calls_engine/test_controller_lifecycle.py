@@ -16,6 +16,7 @@ from .test_controller import PEER, FakeHost, make, proceed, propose
 from calls.controller import JMI, CallConfig, CallController
 from calls.jingle import wire
 from calls.jingle.model import Jingle
+from calls.jingle.sdp import MAX_CANDIDATES
 
 
 def iq(jingle, sender=PEER):
@@ -318,7 +319,11 @@ async def test_incoming_signal_during_turn_fetch_is_not_lost(monkeypatch, signal
             assert ctl.calls == {}
             assert client.jingle_sent() == []
         else:
-            assert ctl.calls[offer.sid].media._trickled == len(candidates)
+            # MAX_CANDIDATES is a per-call cap: a host whose ICE gatherer finds
+            # more local addresses than that (docker bridges, point-to-point
+            # VPNs, IPv6) legitimately sheds the rest, so the count to expect is
+            # what the peer sent, capped.
+            assert ctl.calls[offer.sid].media._trickled == min(len(candidates), MAX_CANDIDATES)
             assert client.jingle_sent()[-1].action == "session-accept"
     finally:
         release.set()
