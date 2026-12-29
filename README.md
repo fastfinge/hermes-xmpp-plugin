@@ -868,3 +868,11 @@ HERMES_SOURCE=/path/to/hermes-agent python -m pytest tests -q -W error \
 
 Run real `hermes plugins doctor /path/to/plugin --ci` separately. A standalone
 suite pass does not establish live gateway or client interoperability.
+
+## Hive mirror
+
+This repository is also published on Hive, a git forge on Freenet: http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/FB5tNuSq23W7MxBPhnJkne8zCPVoXtL5AmHvyZ7is2sW/hermes-xmpp-plugin
+
+Clone it from the Freenet network with:
+
+    git clone hive://FB5tNuSq23W7MxBPhnJkne8zCPVoXtL5AmHvyZ7is2sW/hermes-xmpp-plugin
