@@ -51,6 +51,14 @@ optional_env:
     description: Default nickname in MUC rooms
     prompt: MUC nickname
     password: false
+  - name: XMPP_MUC_REQUIRE_MENTION
+    description: Only process room messages addressing the bot (default false)
+    prompt: Require a MUC mention? true/false
+    password: false
+  - name: XMPP_MUC_REPLY_IS_MENTION
+    description: Count replies addressed to the bot as mentions (default true)
+    prompt: Accept MUC replies as mentions? true/false
+    password: false
   - name: XMPP_HOME_CHANNEL
     description: Default JID or room for cron / send_message delivery
     prompt: XMPP home channel
