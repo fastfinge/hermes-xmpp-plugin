@@ -141,6 +141,8 @@ multiplexed gateway read [Multiple Hermes profiles](#multiple-hermes-profiles).
 | `allow_all_users` | `XMPP_ALLOW_ALL_USERS` | `false` | `true/1/yes` lets anyone DM. Never bypasses MUC authorization and does not make anyone callable. |
 | `muc_rooms` | `XMPP_MUC_ROOMS` | none | `room@conference.host[/nick]`, comma-separated. |
 | `muc_nick` | `XMPP_MUC_NICK` | `hermes` | Default nickname in rooms. |
+| `muc_require_mention` | `XMPP_MUC_REQUIRE_MENTION` | `false` | [Require a mention in rooms](docs/muc-authorization.md#require-a-mention). |
+| `muc_reply_is_mention` | `XMPP_MUC_REPLY_IS_MENTION` | `true` | Count XEP-0461 replies addressed to the bot in that room as mentions. |
 | `muc_allowed_users` | `XMPP_MUC_ALLOWED_USERS` | the value of `allowed_users` | Personal JIDs that may talk to the bot in a configured room. |
 | `home_channel` | `XMPP_HOME_CHANNEL` | none | Default JID or room for cron and `send_message` delivery. YAML may be a string or `{chat_id: ...}`. |
 | `omemo_enabled` / `omemo.enabled` | `XMPP_OMEMO_ENABLED` | `true` | OMEMO is used only when `slixmpp-omemo` and `omemo` are installed; if enabled but missing, a warning is logged and chat is plaintext over TLS. |

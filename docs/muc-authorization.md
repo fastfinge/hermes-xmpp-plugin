@@ -17,6 +17,27 @@ xmpp:
   muc_allowed_users: ["owner@example.org", "tester@example.org"]
 ```
 
+## Require a mention
+
+Set `XMPP_MUC_REQUIRE_MENTION=true` or add `muc_require_mention: true` under
+`xmpp` in YAML. This applies to all configured rooms after authorization.
+DMs and submissions of clarification forms keep their existing behavior.
+
+For a room joined as `bot`, use `bot: hello` or `bot, hello` at the start
+of a message, or include `@bot` anywhere. Text matching ignores case,
+lines starting with `>` and marked XEP-0428 reply quotes. The agent receives
+the original message, including the mention. XEP-0372 mention references can
+target `xmpp:room@conference.example.org/bot` or the bot's bare account JID.
+
+By default, an XEP-0461 reply with an ID and a `to` matching the bot's
+room address also qualifies. The adapter checks the address without looking
+up the original message ID. Set `XMPP_MUC_REPLY_IS_MENTION=false` or
+`muc_reply_is_mention: false` to require an explicit mention even in replies.
+
+Unaddressed messages are skipped before attachment downloads and transcription.
+A spoken mention alone cannot trigger the bot. Use a qualifying reply,
+a native mention or a text caption.
+
 ## Verified identities
 
 Identity comes from Slixmpp's XEP-0045 server-presence cache for the exact room

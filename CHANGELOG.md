@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Optional MUC mention filtering with per-room nicknames, XEP-0372 mentions
+  and configurable XEP-0461 replies. Enable with `XMPP_MUC_REQUIRE_MENTION=true`.
 - **Images, video and documents sent by a contact are downloaded and handed to
   the agent as attachments instead of being dropped.** Until now only audio had
   an inbound path (the STT voice-note flow); any other attachment — XEP-0066

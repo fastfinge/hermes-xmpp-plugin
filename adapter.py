@@ -725,6 +725,12 @@ class XmppAdapter(BasePlatformAdapter):
         self.muc_rooms: List[_MucRoom] = _parse_muc_rooms(
             str(extra.get("muc_rooms") or os.getenv("XMPP_MUC_ROOMS", "")), self.muc_nick
         )
+        self.muc_require_mention = _truthy(
+            extra.get("muc_require_mention", _scoped_getenv("XMPP_MUC_REQUIRE_MENTION", "false"))
+        )
+        self.muc_reply_is_mention = _truthy(
+            extra.get("muc_reply_is_mention", _scoped_getenv("XMPP_MUC_REPLY_IS_MENTION", "true"))
+        )
 
         # Allow-list
         allow_all_raw = str(extra.get("allow_all_users", _scoped_getenv("XMPP_ALLOW_ALL_USERS", "")))
@@ -1669,6 +1675,53 @@ class XmppAdapter(BasePlatformAdapter):
     # Inbound
     # -----------------------------------------------------------------
 
+    def _is_muc_mentioned(self, stanza: Any, body: str, room: str) -> bool:
+        """Match the room occupant or account, ignoring quoted text for routing."""
+        from urllib.parse import unquote
+
+        nick = self._muc_room_nick(room) or self.muc_nick
+        occupant = f"{room}/{nick}"
+        xml = stanza.xml
+        reply = xml.find("{urn:xmpp:reply:0}reply")
+        if (self.muc_reply_is_mention and reply is not None and reply.get("id")
+                and reply.get("to") == occupant):
+            return True
+
+        # Mask XEP-0428 fallback and plain quote lines without shifting the
+        # character offsets used by XEP-0372 references. Preserve the real body.
+        text = body
+        for fallback in xml.findall("{urn:xmpp:fallback:0}fallback"):
+            if fallback.get("for") != "urn:xmpp:reply:0":
+                continue
+            for part in fallback.findall("{urn:xmpp:fallback:0}body"):
+                try:
+                    start = int(part.get("start", 0))
+                    end = int(part.get("end", len(body)))
+                except ValueError:
+                    continue
+                if 0 <= start < end <= len(body):
+                    text = text[:start] + " " * (end - start) + text[end:]
+        text = re.sub(r"(?m)^[ \t]*>.*", lambda m: " " * len(m[0]), text)
+
+        for ref in xml.findall("{urn:xmpp:reference:0}reference"):
+            if ref.get("type") != "mention":
+                continue
+            uri = ref.get("uri", "")
+            if not uri.startswith("xmpp:") or unquote(uri[5:]) not in (occupant, self._self_bare):
+                continue
+            if ref.get("begin") is None and ref.get("end") is None:
+                return True
+            try:
+                begin, end = int(ref.get("begin", "")), int(ref.get("end", ""))
+            except ValueError:
+                continue
+            if 0 <= begin < end <= len(text) and text[begin:end].strip():
+                return True
+
+        escaped = re.escape(nick)
+        pattern = rf"(?<![\w@])@{escaped}(?![\w-]|\.\w)|^\s*{escaped}[ \t]*[:,]"
+        return bool(re.search(pattern, text, re.IGNORECASE))
+
     async def _on_message(self, stanza: Any) -> None:
         try:
             stanza_type = stanza["type"]
@@ -1777,6 +1830,10 @@ class XmppAdapter(BasePlatformAdapter):
                         return
                     # Fall through: form submission could not be resolved,
                     # treat as normal message if there's a body.
+
+            if (chat_type == "group" and self.muc_require_mention
+                    and not self._is_muc_mentioned(stanza_to_dispatch, body, from_bare)):
+                return
 
             # ----------------------------------------------------------------
             # Inbound voice note / single audio attachment → Hermes STT
@@ -4059,6 +4116,8 @@ def _env_enablement() -> Optional[dict[str, Any]]:
         ("XMPP_CONNECT_TIMEOUT_SECS", "connect_timeout_secs"),
         ("XMPP_MUC_ROOMS", "muc_rooms"),
         ("XMPP_MUC_NICK", "muc_nick"),
+        ("XMPP_MUC_REQUIRE_MENTION", "muc_require_mention"),
+        ("XMPP_MUC_REPLY_IS_MENTION", "muc_reply_is_mention"),
         ("XMPP_ALLOWED_USERS", "allowed_users"),
         ("XMPP_MUC_ALLOWED_USERS", "muc_allowed_users"),
         ("XMPP_ALLOW_ALL_USERS", "allow_all_users"),
@@ -4074,6 +4133,8 @@ def _apply_yaml_config(yaml_cfg: dict, xmpp_cfg: dict) -> Optional[dict[str, Any
     extra = dict(raw.get("extra") or {})
     for key in (
         "jid", "password", "host", "port", "direct_tls", "connect_timeout_secs",
+        "muc_require_mention",
+        "muc_reply_is_mention",
         "muc_rooms", "muc_nick", "allowed_users", "muc_allowed_users", "allow_all_users", "max_message_length",
         "voice_transcription", "voice_trusted_hosts", "calls", "plaintext_peers", "agent_peers", "agent_peer_limit", "message_tool_limit",
     ):
@@ -4106,6 +4167,8 @@ def _apply_yaml_config(yaml_cfg: dict, xmpp_cfg: dict) -> Optional[dict[str, Any
         "connect_timeout_secs": "XMPP_CONNECT_TIMEOUT_SECS",
         "muc_rooms": "XMPP_MUC_ROOMS",
         "muc_nick": "XMPP_MUC_NICK",
+        "muc_require_mention": "XMPP_MUC_REQUIRE_MENTION",
+        "muc_reply_is_mention": "XMPP_MUC_REPLY_IS_MENTION",
         "allowed_users": "XMPP_ALLOWED_USERS",
         "muc_allowed_users": "XMPP_MUC_ALLOWED_USERS",
         "allow_all_users": "XMPP_ALLOW_ALL_USERS",
